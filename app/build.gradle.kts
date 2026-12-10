@@ -14,8 +14,8 @@ android {
         applicationId = "app.quiet.launcher"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.7.0"
+        versionCode = 14
+        versionName = "0.7.3"
     }
 
     // Two editions from one codebase: classic Quiet, and Quiet Underwater (water and glass), a separate app.
@@ -76,6 +76,9 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     implementation("androidx.core:core-ktx:1.16.0")
+    // Volume panel: registers Quiet as the system volume controller through Shizuku (no accessibility). Apache-2.0.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.2")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.2")

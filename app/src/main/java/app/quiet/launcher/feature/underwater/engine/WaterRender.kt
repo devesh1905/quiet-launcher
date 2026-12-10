@@ -205,7 +205,7 @@ fun Modifier.waterWorld(host: WaterHost?): Modifier {
         }
         .graphicsLayer {
             host.tick
-            renderEffect = if (waterBroken || WaterDebug.hide and 4 != 0) null else try {
+            renderEffect = if (host.off || waterBroken || WaterDebug.hide and 4 != 0) null else try {
                 host.gpuOrNull()?.effect(host)?.asComposeRenderEffect()
             } catch (e: RuntimeException) {
                 Log.w(WaterGpu.TAG, "water failed; classic look", e); waterBroken = true; null
@@ -220,13 +220,15 @@ fun Modifier.waterWorld(host: WaterHost?): Modifier {
  * nothing while not [visible] or not resumed; one still frame with reduced motion or battery saver.
  */
 @Composable
-fun WaterEngine(host: WaterHost, level: Float, charging: Boolean, palette: IntArray?, reduced: Boolean, visible: Boolean) {
+fun WaterEngine(host: WaterHost, level: Float, charging: Boolean, palette: IntArray?, reduced: Boolean, visible: Boolean, on: Boolean = true) {
     val ctx = LocalContext.current
     host.dp = LocalDensity.current.density
     val resumed = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
     val powerSave = remember(resumed) { ctx.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true }
     val enabled = Build.VERSION.SDK_INT >= 33 && visible && resumed
-    val still = reduced || powerSave || WaterDebug.forceStill
+    // Water off in Settings: no shader, no sensors, no frames; the glass bodies settle where they belong.
+    val still = reduced || powerSave || WaterDebug.forceStill || !on
+    SideEffect { host.off = !on }
     val tones = remember(palette) { tonePalette(palette) }
     SideEffect {
         host.setPalette(tones, palette?.getOrNull(3))

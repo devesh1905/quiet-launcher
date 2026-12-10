@@ -31,6 +31,8 @@ class DockFolders private constructor(ctx: Context) {
 
     /** Groups [favourites] (in their order) into dock rows. A folder with fewer than two live members shows as its app. */
     fun items(favourites: List<AppEntry>, folders: List<DockFolder> = _folders.value): List<DockItem> {
+        // Demo mode stages a flat list of favourites: the owner's folders stay out of it.
+        if (app.quiet.launcher.core.data.DemoMode.on) return favourites.map { DockItem.App(it) }
         val byId = favourites.associateBy { it.key.id }
         val folderOf = HashMap<String, DockFolder>()
         for (f in folders) {

@@ -64,7 +64,24 @@ adb shell cmd package set-home-activity --user 0 app.quiet.launcher/.MainActivit
 adb shell cmd role add-role-holder --user 0 android.app.role.HOME app.quiet.launcher 0
 adb shell input keyevent KEYCODE_HOME
 adb shell cmd role get-role-holders android.app.role.HOME   # should print app.quiet.launcher
+adb shell am force-stop app.quiet.launcher && adb shell input keyevent KEYCODE_HOME
 ```
+
+The last line matters: while the fallback was home, Quiet (and Quiet Underwater, which only runs its lock
+screen as the home app) stopped its own lock service, and getting the home role back does not restart it.
+A fresh start as the home app does. Check with `adb shell dumpsys activity services <pkg> | grep LockService`.
+
+Then check the lock screen can still sleep after 10 s (it sets the system timeout, which needs
+"Modify system settings"). On HyperOS, Security Center re-applies its default permissions on every
+update (logcat `AppOpsAdapter: doApplyAppPermissionConfig ... op 23 ... update: true changeByUser false`),
+so an adb grant is lost at the next install; only a grant the owner makes in Settings is kept.
+After each install:
+
+```bash
+adb shell appops get <pkg> WRITE_SETTINGS     # must print allow; if not, ask the owner, then: appops set <pkg> WRITE_SETTINGS allow
+```
+
+The app also posts a "Lock screen can't sleep after 10 s" notification whenever this permission is off.
 
 If anything failed, leave the fallback as home and fix the build first.
 

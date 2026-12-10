@@ -1,0 +1,40 @@
+name: Build APKs
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Builds that install over the phone's copy must carry the same signature. The private repo holds
+      # the signing key as a secret; without it (public repo, forks) the runner's own debug key is used.
+      - name: Signing key
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        if: ${{ env.DEBUG_KEYSTORE_B64 != '' }}
+        run: |
+          mkdir -p ~/.android
+          echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+
+      - name: Build
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleUnderwaterRelease :app:assembleClassicRelease
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiet-apks
+          path: app/build/outputs/apk/*/release/*.apk
+          retention-days: 14

@@ -130,4 +130,12 @@ data class LauncherSettings(
     val playerControl: PlayerControl = PlayerControl.DROP,
     /** Lock screen › Charging. */
     val lockCharging: ChargeAnim = ChargeAnim.FLOOD,
+    /** Painting close-up on the lock screen: tilt the phone to look around while zoomed in. */
+    val artZoomTilt: Boolean = false,
+    /** Painting close-up: a "Details" chip that glides between the busiest parts of the painting. */
+    val artZoomTour: Boolean = true,
+    /** Underwater edition: the water on Home (off: the painting and glass, no water, no sensors). */
+    val homeWater: Boolean = true,
+    /** Underwater edition: the water on the lock screen. */
+    val lockWater: Boolean = true,
 )

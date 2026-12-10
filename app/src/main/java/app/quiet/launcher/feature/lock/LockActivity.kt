@@ -78,6 +78,9 @@ class LockActivity : ComponentActivity() {
     private val callPoll = object : Runnable {
         override fun run() {
             if (stepAsideIfCall()) return
+            // Screen off: stop (the activity stays started behind the sleeping display all night);
+            // onResume posts it again when the screen comes back.
+            if (getSystemService(android.os.PowerManager::class.java)?.isInteractive == false) return
             window.decorView.postDelayed(this, 700)
         }
     }
@@ -111,8 +114,12 @@ class LockActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        app.quiet.launcher.core.data.DemoMode.applySystemBars(this)
         if (stepAsideIfCall()) return
+        window.decorView.removeCallbacks(callPoll)
+        window.decorView.postDelayed(callPoll, 700)
         if (isLocked()) LockTimeout.apply(this)
+        app.quiet.launcher.service.LockService.checkTimeoutPermission(this)
         (container.nowPlaying as? NowPlayingRepositoryImpl)?.recheck()
     }
 

@@ -71,6 +71,23 @@
         </service>
 
         <service
+            android:name=".feature.volume.VolumePanelService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Draws the user's chosen volume panel in place of the system one" />
+        </service>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <service
             android:name=".feature.media.MediaListenerService"
             android:exported="true"
             android:label="@string/media_listener_label"

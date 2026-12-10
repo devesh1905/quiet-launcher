@@ -90,7 +90,11 @@ data class LockContext(
 // ---------- shared pieces ----------
 
 @Composable
-fun LockClock(ctx: LockContext, modifier: Modifier = Modifier, scale: Float = 1f, tint: Color? = null) {
+/**
+ * [features]: the time's OpenType features (default tabular lining figures). The Water lock asks
+ * Bodoni Moda for its ss03 "4" (a weighted diagonal: the default's hairlines vanish and "14" reads "11").
+ */
+fun LockClock(ctx: LockContext, modifier: Modifier = Modifier, scale: Float = 1f, tint: Color? = null, features: String = "lnum, tnum") {
     val c = Q.colors
     val ink = tint ?: c.ink
     if (ctx.wallpaper) { Spacer(modifier.height(WallpaperClockSpace)); return }
@@ -105,7 +109,7 @@ fun LockClock(ctx: LockContext, modifier: Modifier = Modifier, scale: Float = 1f
             Format.clock(ctx.minute, ctx.is24h),
             style = TextStyle(
                 fontFamily = ctx.face.display, fontSize = (ctx.face.clockSp * scale).sp, color = ink,
-                fontFeatureSettings = "lnum, tnum", letterSpacing = (-0.01).em,
+                fontFeatureSettings = features, letterSpacing = (-0.01).em,
             ),
             modifier = Modifier.chargeClock(charge),
             onTextLayout = { r ->

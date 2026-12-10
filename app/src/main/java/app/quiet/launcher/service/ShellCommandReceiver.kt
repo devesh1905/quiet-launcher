@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import app.quiet.launcher.container
+import app.quiet.launcher.core.data.DemoMode
 import app.quiet.launcher.feature.underwater.engine.WaterDebug
 import app.quiet.launcher.feature.lock.LockDebug
 import app.quiet.launcher.feature.focus.FocusRuntime
@@ -14,6 +15,7 @@ import app.quiet.launcher.feature.focus.engine.Schedule
 import app.quiet.launcher.feature.notifications.NotificationBubbles
 import app.quiet.launcher.feature.notifications.NotificationFilter
 import kotlinx.coroutines.launch
+import app.quiet.launcher.feature.volume.VolumePanelService
 
 /**
  * Set-up commands from the owner's computer over adb. Protected by android.permission.DUMP, which
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
  *   adb shell am broadcast -a app.quiet.launcher.SHELL -n app.quiet.launcher/.service.ShellCommandReceiver \
  *       --es cmd notif_setup --es allow "com.whatsapp,com.google.android.gm" --ez enable true
  *   ... --es cmd favourites --es labels "WhatsApp,Gmail"
+ *   ... --es cmd demo --ez on true      (demo mode for filming; false turns it off)
  */
 class ShellCommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -49,6 +52,14 @@ class ShellCommandReceiver : BroadcastReceiver() {
                             }
                     }
                     "focus_import" -> focusImport(app, intent)
+                    // Volume panel: --ez on true|false   --ez test true (show it as if a key was pressed)
+                    "volume" -> android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        val v = VolumePanelService
+                        if (intent.hasExtra("on")) v.setEnabled(app, intent.getBooleanExtra("on", false))
+                        if (intent.getBooleanExtra("test", false)) v.send(app, v.ACTION_TEST)
+                        if (intent.getBooleanExtra("reregister", false)) v.send(app, v.ACTION_REREGISTER)
+                        Log.i("Quiet", "volume state ${v.state.value}")
+                    }
                     // Quiet Underwater test knobs: --ei shader 0..3  --ez still true|false  --ez logfeel true|false
                     "water" -> android.os.Handler(android.os.Looper.getMainLooper()).post {
                         val d = WaterDebug
@@ -67,6 +78,29 @@ class ShellCommandReceiver : BroadcastReceiver() {
                         app, intent.getStringExtra("pkg") ?: "com.android.shell",
                         intent.getStringExtra("title").orEmpty(), intent.getStringExtra("text").orEmpty(),
                     )
+                    // Demo mode for filming (saved; survives restarts): staged favourites, apps, usage
+                    // and bubbles instead of the owner's. See core/data/DemoMode.kt.
+                    //   ... --es cmd demo --ez on true|false
+                    "demo" -> {
+                        if (intent.hasExtra("on")) DemoMode.set(app, intent.getBooleanExtra("on", false))
+                        else { DemoMode.init(app); Log.i("QuietDemo", "demo mode is ${if (DemoMode.on) "ON" else "OFF"}") }
+                    }
+                    // Filming: pin a specific painting as today's (image pushed to the app's external files dir).
+                    //   ... --es cmd art --es file renoir.jpg --es title "Roses in a Vase" --es artist "Pierre-Auguste Renoir"
+                    //       --es year "c. 1890" --es museum "Cleveland Museum of Art"
+                    "art" -> {
+                        val f = java.io.File(app.getExternalFilesDir(null), intent.getStringExtra("file") ?: "pin.jpg")
+                        val ok = (app.container.art as? app.quiet.launcher.feature.art.ArtRepositoryImpl)?.debugPin(
+                            f, intent.getStringExtra("title").orEmpty(), intent.getStringExtra("artist").orEmpty(),
+                            intent.getStringExtra("year"), intent.getStringExtra("museum"),
+                        )
+                        Log.i("Quiet", "art pin ${f.name}: $ok")
+                    }
+                    // Clear the cached museum paintings and fetch a fresh set now:  ... --es cmd art_reset
+                    "art_reset" -> {
+                        val n = (app.container.art as? app.quiet.launcher.feature.art.ArtRepositoryImpl)?.debugReset()
+                        Log.i("Quiet", "art reset: $n cached")
+                    }
                     else -> Log.w("Quiet", "Unknown shell command")
                 }
             } catch (e: Exception) {

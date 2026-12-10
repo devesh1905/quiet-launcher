@@ -141,6 +141,44 @@ class ArtRepositoryImpl(
             }
         }
 
+    /** Filming helper (adb shell command): store [src] as a museum work with its full label and show it now. */
+    suspend fun debugPin(src: File, title: String, artist: String, year: String?, museum: String?): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                loadJob.join()
+                if (!src.exists()) return@withContext false
+                val id = "pin_" + title.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(40)
+                val file = "$id.jpg"
+                dir.mkdirs()
+                if (!processImage(src.readBytes(), null, ArtLogic.MAX_LONGEST_SIDE, File(dir, file))) return@withContext false
+                val work = StoredWork(id, title.ifEmpty { "Untitled" }, artist.ifEmpty { "Unknown" }, year, museum, file, false, System.currentTimeMillis())
+                mutate { ArtLogic.show(it.copy(works = it.works.filter { w -> w.id != id } + work), id, System.currentTimeMillis()) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "debugPin failed", e); false
+            }
+        }
+
+    /** adb shell command: drop the cached museum works (favourites and your own stay), fetch fresh ones and show one. */
+    suspend fun debugReset(): Int = withContext(Dispatchers.IO) {
+        try {
+            loadJob.join()
+            val drop = ArtLogic.cachedWorks(index)
+            mutate { cur -> cur.copy(works = cur.works.filter { w -> drop.none { it.id == w.id } }, lastFailureAt = 0) }
+            drop.forEach { File(dir, it.file).delete() }
+            refreshIfStale()
+            mutate { ArtLogic.skip(it, System.currentTimeMillis()) }
+            Log.i(TAG, "reset: dropped ${drop.size}, now ${ArtLogic.cachedWorks(index).map { it.artist }}")
+            ArtLogic.cachedWorks(index).size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "debugReset failed", e); -1
+        }
+    }
+
     override suspend fun show(id: String) {
         withContext(Dispatchers.IO) {
             try {

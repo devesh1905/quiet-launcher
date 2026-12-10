@@ -53,7 +53,7 @@ fun readSensorSpot(screenW: Int, screenH: Int): SensorSpot {
  * for a beat; [success] (from the lock root) blooms the ring outward as the scene leaves.
  */
 @Composable
-fun FingerprintRing(diameter: Dp, success: Boolean, onHold: () -> Unit, modifier: Modifier = Modifier) {
+fun FingerprintRing(diameter: Dp, success: Boolean, onHold: () -> Unit, modifier: Modifier = Modifier, breathing: Boolean = true) {
     val c = Q.colors
     val reduced = Q.reducedMotion
     val haptic = rememberHaptics()
@@ -61,9 +61,11 @@ fun FingerprintRing(diameter: Dp, success: Boolean, onHold: () -> Unit, modifier
     val press = remember { Animatable(0f) }
     val ripple = remember { Animatable(0f) }
     val bloom by animateFloatAsState(if (success) 1f else 0f, if (reduced) tween(0) else spring(0.9f, 220f), label = "bloom")
-    val breath = if (reduced) 0.5f else rememberInfiniteTransition(label = "fp").animateFloat(
+    // Read only in the draw phase (the ring redraws, nothing recomposes); off while the ring is hidden
+    // (under the Water lock) or the lock screen is not in front.
+    val breathState = if (reduced || !breathing) null else rememberInfiniteTransition(label = "fp").animateFloat(
         0f, 1f, infiniteRepeatable(tween(3200, easing = QMotion.EaseInOutSine), RepeatMode.Reverse), label = "b",
-    ).value
+    )
 
     Box(
         modifier
@@ -94,6 +96,7 @@ fun FingerprintRing(diameter: Dp, success: Boolean, onHold: () -> Unit, modifier
             val r = size.minDimension / 2f
             val center = Offset(r, r)
             val lit = press.value.coerceIn(0f, 1f)
+            val breath = breathState?.value ?: 0.5f
             // Ripple.
             if (ripple.value in 0.001f..0.999f) {
                 drawCircle(c.ink.copy(alpha = 0.35f * (1f - ripple.value)), r * (1f + 0.9f * ripple.value), center, style = Stroke(1.dp.toPx()))

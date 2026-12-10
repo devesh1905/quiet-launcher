@@ -12,7 +12,11 @@ import app.quiet.launcher.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import app.quiet.launcher.core.data.DemoMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /** One notification shown as a bubble on the underwater Home. */
 data class BubbleNote(
@@ -39,9 +43,25 @@ data class BubbleNote(
  */
 object NotificationBubbles {
     private const val MAX = 24
+    /** Every bubble recorded, real and injected. */
+    private val all = MutableStateFlow<List<BubbleNote>>(emptyList())
     private val _items = MutableStateFlow<List<BubbleNote>>(emptyList())
-    /** Newest first. */
+    /** Newest first. In demo mode ([DemoMode]) only the injected (staged) ones; otherwise all of them. */
     val items: StateFlow<List<BubbleNote>> = _items.asStateFlow()
+
+    init {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch { DemoMode.state.collect { publish() } }
+    }
+
+    private fun change(f: (List<BubbleNote>) -> List<BubbleNote>) = synchronized(this) {
+        val before = all.value
+        val after = f(before)
+        if (after !== before) { all.value = after; publish() }
+    }
+
+    private fun publish() = synchronized(this) {
+        _items.value = if (DemoMode.on) all.value.filter { it.fake } else all.value
+    }
 
     @Volatile private var service: NotificationListenerService? = null
 
@@ -70,11 +90,11 @@ object NotificationBubbles {
     }
 
     internal fun onRemoved(key: String) {
-        _items.update { l -> if (l.none { it.key == key }) l else l.filterNot { it.key == key } }
+        change { l -> if (l.none { it.key == key }) l else l.filterNot { it.key == key } }
     }
 
     private fun put(note: BubbleNote) {
-        _items.update { l ->
+        change { l ->
             val old = l.firstOrNull { it.key == note.key }
             // An update to the same notification with the same words is not news: keep its place.
             if (old != null && old.title == note.title && old.text == note.text) l.map { if (it.key == note.key) note else it }

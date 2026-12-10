@@ -89,8 +89,9 @@ fun MuseumLabel(
     line3Style: TextStyle = QType.secondary(14.sp),
     gap: Dp = 6.dp,
     titleLines: Int = 2,
+    align: Alignment.Horizontal = Alignment.Start,
 ) {
-    Column(modifier) {
+    Column(modifier, horizontalAlignment = align) {
         BasicText(title, style = titleStyle.copy(color = ink), maxLines = titleLines, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(gap))
         BasicText(line2, style = line2Style.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)

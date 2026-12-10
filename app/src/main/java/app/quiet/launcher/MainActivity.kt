@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import app.quiet.launcher.core.model.AppEntry
 import app.quiet.launcher.core.model.ThemeMode
 import app.quiet.launcher.designsystem.Q
@@ -105,6 +106,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        app.quiet.launcher.core.data.DemoMode.applySystemBars(this)
         (container.nowPlaying as? NowPlayingRepositoryImpl)?.recheck()
         // Permission changes (usage access) and fresh numbers show the moment Home is back.
         container.appScope.launch { container.usage.refresh() }
@@ -131,6 +133,16 @@ private fun LauncherRoot(homeSignal: Int, openNotifications: Int) {
         }
     }
     LaunchedEffect(openNotifications) { if (openNotifications > 0) overlay = Overlay.Notifications }
+    // The Water lock's cover print was tapped: after the unlock, Home opens its full player.
+    val resumedNow = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+        .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    LaunchedEffect(resumedNow) {
+        if (resumedNow && app.quiet.launcher.feature.lock.water.LockPlayerHandoff.take()) {
+            overlay = Overlay.None; sheetApp = null
+            pager.scrollToPage(1)
+            playerOpen = true
+        }
+    }
     val settings by ctx.container.settings.settings.collectAsStateWithLifecycle()
     LaunchedEffect(settings.lockEnabled) { app.quiet.launcher.service.LockService.startIfEnabled(ctx) }
     BackHandler(enabled = pager.currentPage != 1 && overlay == Overlay.None) {
@@ -216,6 +228,7 @@ private fun LauncherRoot(homeSignal: Int, openNotifications: Int) {
                 // Home's water sits at a fixed level so the dock never moves; the lock screen follows the battery.
                 water, 0.55f, battery.charging, swatches, app.quiet.launcher.designsystem.Q.reducedMotion,
                 visible = true, // overlays are frosted glass and the player floats on the water: it runs on under them
+                on = settings.homeWater,
             )
             // Home hangs the painting framed on a gallery wall; away from Home it opens out to full bleed.
             val gallery = remember { app.quiet.launcher.feature.underwater.GalleryHang() }

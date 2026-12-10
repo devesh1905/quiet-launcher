@@ -41,20 +41,38 @@ class UsageRepositoryImpl(
     private var weekComputedAt = 0L
     private var weekComputedFor: LocalDate? = null
 
-    private val _hasPermission = MutableStateFlow(checkPermission())
+    // In demo mode ([DemoMode]) the published flows show a fixed calm day; the real values are kept
+    // underneath and come back the moment it is turned off. Off, published == real, synchronously.
+    private var realPermission = checkPermission()
+    private var realToday = UsageToday.Empty.copy(budgetMs = budgetMs())
+    private var realWeek: WeekUsage? = null
+
+    private val _hasPermission = MutableStateFlow(realPermission)
     override val hasPermission: StateFlow<Boolean> = _hasPermission
 
-    private val _today = MutableStateFlow(UsageToday.Empty.copy(budgetMs = budgetMs()))
+    private val _today = MutableStateFlow(realToday)
     override val today: StateFlow<UsageToday> = _today
 
     private val _week = MutableStateFlow<WeekUsage?>(null)
     override val week: StateFlow<WeekUsage?> = _week
 
+    private fun publish() {
+        val demo = DemoMode.on
+        _hasPermission.value = realPermission || demo
+        _today.value = if (demo) DemoMode.usageToday(realToday) else realToday
+        _week.value = if (demo) DemoMode.week(realWeek) else realWeek
+    }
+
+    init {
+        DemoMode.init(app)
+        scope.launch { DemoMode.state.collect { synchronized(this@UsageRepositoryImpl) { publish() } } }
+    }
+
     init {
         // Keep the budget current without requiring a usage refresh.
         scope.launch {
             settings.settings.map { it.dailyBudgetMinutes * 60_000L }.distinctUntilChanged().collect { b ->
-                _today.value = _today.value.copy(budgetMs = b)
+                synchronized(this@UsageRepositoryImpl) { realToday = realToday.copy(budgetMs = b); publish() }
             }
         }
     }
@@ -88,12 +106,11 @@ class UsageRepositoryImpl(
 
     private fun doRefresh() {
         val granted = checkPermission()
-        _hasPermission.value = granted
+        synchronized(this) { realPermission = granted; publish() }
         val budget = budgetMs()
         val usm = app.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
         if (!granted || usm == null) {
-            _today.value = UsageToday.Empty.copy(budgetMs = budget)
-            _week.value = null
+            synchronized(this) { realToday = UsageToday.Empty.copy(budgetMs = budget); realWeek = null; publish() }
             return
         }
         val zone = ZoneId.systemDefault()
@@ -104,7 +121,7 @@ class UsageRepositoryImpl(
 
         val events = UsageEventReader.read(usm, dayStart - LOOKBACK_MS, now)
         val sessions = UsageAggregator.sessions(events, dayStart, now, ignored)
-        _today.value = UsageToday(
+        val todayNow = UsageToday(
             totalMs = UsageAggregator.totalMs(sessions),
             budgetMs = budget,
             pickups = UsageAggregator.pickups(events, dayStart, now),
@@ -112,16 +129,17 @@ class UsageRepositoryImpl(
             currentHourIndex = UsageAggregator.currentHourIndex(now, zone),
             perApp = UsageAggregator.perApp(sessions).map { (pkg, ms) -> AppUsage(pkg, labelFor(pkg), ms) },
         )
+        synchronized(this) { realToday = todayNow; publish() }
 
         // The 14-day query is heavier: redo it at most every 5 minutes, or when the date changes.
-        if (_week.value == null || weekComputedFor != todayDate || now - weekComputedAt > WEEK_TTL_MS) {
+        if (realWeek == null || weekComputedFor != todayDate || now - weekComputedAt > WEEK_TTL_MS) {
             val weekStart = UsageAggregator.startOfDay(todayDate.minusDays(13), zone)
             val wEvents = UsageEventReader.read(usm, weekStart - LOOKBACK_MS, now)
             val wSessions = UsageAggregator.sessions(wEvents, weekStart, now, ignored)
             val totals = UsageAggregator.dailyTotals(wSessions, todayDate, zone, 14)
             val thisWeek = totals.copyOfRange(7, 14)
             val locale = Locale.getDefault()
-            _week.value = WeekUsage(
+            val weekNow = WeekUsage(
                 days = thisWeek,
                 dayLabels = (6 downTo 0).map {
                     todayDate.minusDays(it.toLong()).dayOfWeek.getDisplayName(TextStyle.SHORT, locale)
@@ -129,6 +147,7 @@ class UsageRepositoryImpl(
                 lastWeekTotalMs = totals.copyOfRange(0, 7).sum(),
                 thisWeekTotalMs = thisWeek.sum(),
             )
+            synchronized(this) { realWeek = weekNow; publish() }
             weekComputedAt = now
             weekComputedFor = todayDate
         }

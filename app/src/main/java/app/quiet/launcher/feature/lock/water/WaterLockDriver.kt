@@ -2,11 +2,7 @@ package app.quiet.launcher.feature.lock.water
 
 import android.os.SystemClock
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.unit.dp
 import app.quiet.launcher.designsystem.Feel
 import app.quiet.launcher.feature.lock.charge.Rng
@@ -31,8 +27,8 @@ import kotlin.math.sqrt
  *    glass column), crowning into drops that rain back as engine drops, then a steady inflow (a bump
  *    over the port, pulsing rings, rising glass bubbles) while the water is not calm;
  *  - the faint drizzle that keeps the water alive for a few seconds after wake;
- *  - the play orb, a glass drop you tap or drag (song change), its beat rings, and the floating cover's
- *    sideways ride;
+ *  - the play orb, a glass drop resting on the waterline at the song's progress: tap it to play or
+ *    pause, drag it along the line to seek; its beat rings;
  *  - the fingerprint drop on the sensor, and the unlock pull (the meniscus follows the finger up).
  *
  * Fixed 120 Hz substeps like every other simulation here; frames only while something moves.
@@ -79,39 +75,35 @@ internal class WaterLockDriver(val host: WaterHost) {
     var drizzleUntil = 0L
     private var drizzleClock = 0f
 
-    // ---------------------------------------------------------------- orb and cover
-    var rowCoords: LayoutCoordinates? = null
-        set(v) { field = v; orbDirty = true }
-    /** The orb's row moved (or appeared): place the drop once even if nothing else moves. */
-    private var orbDirty = false
+    // ---------------------------------------------------------------- the orb on the waterline
+    /**
+     * Where the drop rests (world px): x is the song's progress along the waterline, y the water's
+     * surface (the scene works both out). Null: no orb.
+     */
+    var orbHome: (() -> Offset)? = null
+        set(v) { field = v; nudge() }
+    /** Place the drop (and follow its spring a moment) even if nothing else moves. */
+    private var orbBusyUntil = 0L
     var orbR = 30f
     var playing = false
     var showingMusic = false
-    var dragging = false
-    var dragOff = 0f
-    private var flying = 0
-    private var flyStart = 0L
+    /** A seek drag along the waterline: the finger's x (world px), or NaN. */
+    var seekX = Float.NaN
     var orbId = -1
         private set
-    private var rowCx = 0f
-    private var rowCy = 0f
-    private var rowW = 0f
-    private var orbTarget = 0f
-    /** Where the drawn orb is, relative to its row centre (px), for the glyph under the glass. */
-    var orbDx = 0f
+    /** Where the drawn orb is (world px, with its bob), for the glyph under the glass and the thread. */
+    var orbX = 0f
         private set
-    var orbDy = 0f
+    var orbY = 0f
         private set
-    var coverX by mutableFloatStateOf(0f)
+    var orbOn = false
         private set
-    private var vcx = 0f
     private var beatTime = 0f
     private var lastBeat = 0f
     private var beatArmed = true
     private var beat = 0f
     /** The orb's beat now (0..1; eases to 0 when paused), for the cover's light. */
     val beatNow: Float get() = beat
-    var onSongChange: (Int) -> Unit = {}
 
     // ---------------------------------------------------------------- fingerprint drop and unlock
     private var fpId = -1
@@ -216,17 +208,15 @@ internal class WaterLockDriver(val host: WaterHost) {
         kick()
     }
 
-    fun beginDrag() { dragging = true; dragOff = orbDx; kick() }
+    /** The drop's resting place changed (a seek, a new song, the level): place it and follow its spring. */
+    fun nudge() { orbBusyUntil = SystemClock.uptimeMillis() + 900L; kick() }
 
-    fun endDrag(vx: Float) {
-        dragging = false
-        val fling = abs(vx) > 700f * host.dp
-        if (rowW > 0f && (abs(dragOff) > rowW * CHANGE_AT || fling)) {
-            flying = if (fling) (if (vx > 0) 1 else -1) else (if (dragOff > 0) 1 else -1)
-            flyStart = SystemClock.uptimeMillis()
-            if (orbId >= 0) host.kickGlass(orbId, vx * 0.6f, 0f)
-        } else if (orbId >= 0) host.kickGlass(orbId, vx * 0.35f, 0f)
-        kick()
+    /** A seek drag along the waterline: the drop follows the finger ([x] world px; NaN = let go, [vx] px/s). */
+    fun seekTo(x: Float, vx: Float = 0f) {
+        val was = !seekX.isNaN()
+        seekX = x
+        if (x.isNaN() && was && orbId >= 0) host.kickGlass(orbId, vx * 0.3f, 0f)
+        nudge()
     }
 
     // ================================================================ frames
@@ -236,9 +226,8 @@ internal class WaterLockDriver(val host: WaterHost) {
             if (pendingJet || jetT >= 0f || flow > 0.01f || bubAlive > 0 || bumpOn) return true
             if (now < drizzleUntil || now < flowUntil) return true
         }
-        if (showingMusic && (dragging || flying != 0 || abs(vcx) > 3f || abs(coverX - coverWant()) > 0.5f)) return true
-        if (showingMusic && playing && !still) return true
-        return showingMusic && orbDirty
+        if (showingMusic && (!seekX.isNaN() || now < orbBusyUntil)) return true
+        return showingMusic && playing && !still
     }
 
     fun frame(dt: Float) {
@@ -252,11 +241,10 @@ internal class WaterLockDriver(val host: WaterHost) {
             acc -= STEP; steps++
             time += STEP
             if (!still) stepWater(STEP, now)
-            stepCover(STEP)
         }
         if (steps == 8) acc = 0f
         placeBodies()
-        orbFrame(dt, now)
+        orbFrame(dt)
         host.wake()
     }
 
@@ -382,23 +370,12 @@ internal class WaterLockDriver(val host: WaterHost) {
         }
     }
 
-    // ---- orb and cover
+    // ---- the orb on the waterline
 
-    private fun coverWant(): Float = orbDx * (if (flying != 0) 1.25f else 0.6f)
-
-    private fun stepCover(dt: Float) {
-        val k = if (dragging) 600f else 220f
-        val z = if (dragging) 1f else 0.62f
-        val c = 2f * sqrt(k) * z
-        vcx += (-k * (coverX - coverWant()) - c * vcx) * dt
-        coverX += vcx * dt
-    }
-
-    private fun orbFrame(dt: Float, now: Long) {
-        val row = rowCoords?.takeIf { it.isAttached && showingMusic } ?: return
-        orbDirty = false
-        val c = host.toWorld(row, Offset(row.size.width / 2f, row.size.height * 0.46f))
-        rowCx = c.x; rowCy = c.y; rowW = row.size.width.toFloat()
+    private fun orbFrame(dt: Float) {
+        val home = orbHome?.takeIf { showingMusic }
+        if (home == null) { orbOn = false; return }
+        val p = home()
         if (orbId < 0) {
             orbId = host.obtainGlass(GlassStyle(corner = 999.dp, bevel = 17.dp, lens = 0.5f, floats = true, stir = true, stiffness = 190f, damping = 0.42f))
         }
@@ -408,36 +385,23 @@ internal class WaterLockDriver(val host: WaterHost) {
             beat = max(0f, sin(beatTime * 2f * PI.toFloat() * 1.55f)).pow(6)
             if (beatArmed && beat > 0.55f && beat > lastBeat) {
                 beatArmed = false
-                val ox = rowCx + orbDx; val oy = rowCy + orbDy
                 // A soft refraction ring that travels out from the drop (the grid splash alone was
                 // too faint to read on the phone), plus the splash itself while under water.
-                host.ring(ox, oy, 0.22f)
-                if (host.isUnder(ox, oy)) host.sim.ripple(ox, oy, 150f, 1.8f)
+                host.ring(orbX, orbY, 0.22f)
+                if (host.isUnder(orbX, orbY)) host.sim.ripple(orbX, orbY, 150f, 1.8f)
             }
             if (beat < 0.2f) beatArmed = true
             lastBeat = beat
         } else { beat *= 0.85f; lastBeat = 0f; beatArmed = true }
-        if (flying != 0 && (orbDx * flying > rowW * 0.72f || now - flyStart > 420L)) {
-            val dir = flying
-            flying = 0
-            onSongChange(dir)
-            host.feel(Feel.Pop)
-            // The new song's drop comes in from the other side, and the cover with it.
-            host.placeGlass(orbId, rowCx - dir * rowW * 0.62f, rowCy, orbR, orbR)
-            host.kickGlass(orbId, dir * 900f * host.dp, 0f)
-            coverX = -dir * rowW * 0.9f
-            vcx = dir * 400f * host.dp
-        }
-        orbTarget = when { dragging -> dragOff; flying != 0 -> flying * rowW * 0.85f; else -> 0f }
+        val held = !seekX.isNaN()
+        val tx = if (held) seekX else p.x
         val s = orbR * (1f + 0.06f * beat)
-        host.holdGlass(orbId, dragging)
-        host.moveGlass(orbId, rowCx + orbTarget, rowCy, s, s)
-        orbDx = orbTarget + host.glassDx(orbId)
-        orbDy = host.glassDy(orbId)
+        host.holdGlass(orbId, held)
+        host.moveGlass(orbId, tx, p.y, s, s)
+        orbX = tx + host.glassDx(orbId)
+        orbY = p.y + host.glassDy(orbId)
+        orbOn = true
     }
-
-    /** The orb's drawn alpha cue for the cover (0 at rest .. 1 far away). */
-    fun away(): Float = if (rowW > 0f) (abs(coverX) / rowW).coerceIn(0f, 1f) else 0f
 
     fun release() {
         for (id in bubId) if (id >= 0) host.freeGlass(id)
@@ -454,6 +418,5 @@ internal class WaterLockDriver(val host: WaterHost) {
         const val STEP = 1f / 120f
         const val CALM_MS = 12_000L
         const val DRIZZLE_MS = 4_000L
-        private const val CHANGE_AT = 0.22f
     }
 }

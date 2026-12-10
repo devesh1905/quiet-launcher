@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.exp
@@ -222,11 +223,15 @@ fun rememberChargeTier(plugged: Boolean, level: Float): State<ChargeRate.Tier> {
     val meter = remember { ChargeRate.Meter() }
     val levelNow = rememberUpdatedState(level)
     val volts = remember { floatArrayOf(ChargeRate.DEFAULT_VOLTS, 0f, 0f) }   // volts, plug watts, full (1/0)
-    DisposableEffect(plugged) {
-        if (!plugged) {
-            meter.reset(); state.value = ChargeRate.Tier.NONE
-            return@DisposableEffect onDispose { }
-        }
+    // Samples only while the screen it is on is in front: Home stays composed behind other apps and
+    // with the screen off (all night on the charger), and nothing needs the rate there. The tier
+    // is kept meanwhile, so the words don't reopen on every return.
+    val resumed = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+        .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    LaunchedEffect(plugged) { if (!plugged) { meter.reset(); state.value = ChargeRate.Tier.NONE } }
+    val sampling = plugged && resumed
+    DisposableEffect(sampling) {
+        if (!sampling) return@DisposableEffect onDispose { }
         val rx = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 volts[0] = ChargeRate.batteryVolts(i)
@@ -240,8 +245,8 @@ fun rememberChargeTier(plugged: Boolean, level: Float): State<ChargeRate.Tier> {
         onDispose { runCatching { ctx.unregisterReceiver(rx) } }
     }
     val ccWin = remember { LongArray(3) }   // window start ms, counter µAh, last amps (float bits)
-    LaunchedEffect(plugged) {
-        if (!plugged) return@LaunchedEffect
+    LaunchedEffect(sampling) {
+        if (!sampling) return@LaunchedEffect
         ccWin.fill(0L)
         var n = 0
         while (true) {
@@ -268,8 +273,10 @@ fun rememberChargeTier(plugged: Boolean, level: Float): State<ChargeRate.Tier> {
                 var w = ChargeRate.watts(amps, volts[0])
                 // No measurement yet (or none on this phone): the charger's advertised watts, if any.
                 if (w.isNaN() && volts[1] > 0f) w = volts[1]
+                val was = state.value
                 state.value = meter.update(w, level)
-                if (n % 10 == 0) android.util.Log.d("QuietCharge", "rate w=$w smoothed=${meter.smoothed} tier=${state.value} level=$level")
+                // Logged only when the words change (it used to log every ~20 s for the whole plug-in).
+                if (state.value != was) android.util.Log.d("QuietCharge", "tier ${state.value} w=$w smoothed=${meter.smoothed} level=$level")
             }
             delay(if (n++ < 4) 1000L else 2000L)
         }

@@ -63,6 +63,10 @@ internal class HangPainter {
     private val shaders = arrayOfNulls<BitmapShader>(2)
     private val shaderOf = arrayOfNulls<Bitmap>(2)
     private val canvasPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true; isDither = true }
+    /** A colour grade on the canvas only (the Water lock's cover light); null = none. */
+    var canvasFilter: android.graphics.ColorFilter?
+        get() = canvasPaint.colorFilter
+        set(v) { if (canvasPaint.colorFilter !== v) canvasPaint.colorFilter = v }
     private val wall = Paint()
     private val light = Paint(Paint.DITHER_FLAG)
     private val lightShader = RadialGradient(0f, 0f, 1f, intArrayOf(0x1CFFF0DA, 0x0AFFF0DA, 0x00FFF0DA), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)

@@ -39,6 +39,7 @@ class LockService : Service() {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> showLock(context)
                 Intent.ACTION_SCREEN_ON -> {
+                    checkTimeoutPermission(context)
                     val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                     if (km?.isKeyguardLocked == true) showLock(context)
                 }
@@ -61,6 +62,7 @@ class LockService : Service() {
         }
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
+        checkTimeoutPermission(this)
         scope.launch {
             applicationContext.container.settings.settings
                 .map { it.lockEnabled }.distinctUntilChanged()
@@ -142,6 +144,38 @@ class LockService : Service() {
         private const val TAG = "LockService"
         private const val CHANNEL_ID = "lock_screen"
         private const val NOTIFICATION_ID = 4101
+
+        private const val FIX_CHANNEL_ID = "lock_fix"
+        private const val FIX_NOTIFICATION_ID = 4102
+
+        /**
+         * The lock screen sleeps after 10 s by setting the system screen timeout, which needs "Modify system
+         * settings". HyperOS (and some reinstalls) can switch that off quietly, and then the lock screen stays
+         * lit for the user's full timeout. Whenever that happens, say so with a notification that opens the
+         * exact switch; it clears itself once the permission is back.
+         */
+        fun checkTimeoutPermission(context: Context) {
+            val app = context.applicationContext
+            val nm = app.getSystemService(NotificationManager::class.java) ?: return
+            val needed = app.container.settings.settings.value.lockEnabled && Underwater.ownsDevice(app)
+            if (!needed || android.provider.Settings.System.canWrite(app)) { nm.cancel(FIX_NOTIFICATION_ID); return }
+            Log.w(TAG, "WRITE_SETTINGS is off: the lock screen cannot use its 10 s timeout")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(NotificationChannel(FIX_CHANNEL_ID, "Lock screen needs attention", NotificationManager.IMPORTANCE_DEFAULT))
+            }
+            val open = Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:" + app.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pi = android.app.PendingIntent.getActivity(app, 4102, open, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            val n = NotificationCompat.Builder(app, FIX_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setContentTitle("Lock screen can't sleep after 10 s")
+                .setContentText("Tap to allow \"Modify system settings\" for Quiet again.")
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            try { nm.notify(FIX_NOTIFICATION_ID, n) } catch (e: SecurityException) { Log.w(TAG, "notify refused", e) }
+        }
 
         /** Starts the service when the lock screen is enabled, stops it otherwise. */
         fun startIfEnabled(context: Context) {

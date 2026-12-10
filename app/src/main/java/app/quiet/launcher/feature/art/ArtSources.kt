@@ -24,10 +24,14 @@ class ArtHttp(
     private fun request(url: HttpUrl) = Request.Builder().url(url)
         .header("User-Agent", "QuietLauncher/0.1 (personal use)")
         .header("Accept", "*/*")
+        // The Art Institute's Cloudflare challenges every client without this header (API and IIIF images).
+        .apply { if (url.host.endsWith("artic.edu")) header("AIC-User-Agent", "QuietLauncher (personal use)") }
         .build()
 
     fun getString(url: HttpUrl): String? = try {
-        client.newCall(request(url)).execute().use { if (it.isSuccessful) it.body?.string() else null }
+        client.newCall(request(url)).execute().use {
+            if (it.isSuccessful) it.body?.string() else { Log.w(TAG, "GET ${url.host} -> HTTP ${it.code}"); null }
+        }
     } catch (e: Exception) {
         Log.w(TAG, "GET failed: ${url.host} ${e.javaClass.simpleName}"); null
     }
@@ -37,7 +41,7 @@ class ArtHttp(
         return try {
             client.newCall(request(http)).execute().use { r ->
                 val body = r.body
-                if (!r.isSuccessful || body == null) return null
+                if (!r.isSuccessful || body == null) { Log.w(TAG, "image ${http.host} -> HTTP ${r.code}"); return null }
                 if (body.contentLength() > maxBytes) return null
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(16 * 1024)
@@ -82,10 +86,12 @@ class MetSource(private val http: ArtHttp, private val rnd: Random = Random.Defa
     override val name = "met"
     override suspend fun candidates(artist: String): List<ArtCandidate> = withContext(Dispatchers.IO) {
         val search = HttpUrl.Builder().scheme("https").host("collectionapi.metmuseum.org")
-            .addPathSegments("public/collection/v1/search")
+            // v1/search was retired on 2026-10-01 (HTTP 410); v1.1 is paginated.
+            .addPathSegments("public/collection/v1.1/search")
             .addQueryParameter("hasImages", "true")
             .addQueryParameter("artistOrCulture", "true")
             .addQueryParameter("q", artist)
+            .addQueryParameter("limit", "100")
             .build()
         val ids = http.getString(search)?.let { ArtParsers.parseMetSearchIds(it) }.orEmpty().shuffled(rnd)
         val out = ArrayList<ArtCandidate>()

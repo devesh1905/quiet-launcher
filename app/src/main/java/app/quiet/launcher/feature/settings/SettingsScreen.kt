@@ -308,6 +308,11 @@ fun SettingsScreen(
                         ValueRow("Lock screen style", styleName(s.lockStyle), onClick = onOpenLockPicker)
                         FontChoiceRow(s.lockFont) { f -> update { it.copy(lockFont = f) } }
                     }
+                    subsection("Painting close-up") {
+                        Label("Double tap or pinch the painting on the lock screen to look closer.")
+                        SwitchRow("Tilt to look around", s.artZoomTilt) { v -> update { it.copy(artZoomTilt = v) } }
+                        SwitchRow("Detail tour", s.artZoomTour) { v -> update { it.copy(artZoomTour = v) } }
+                    }
                     subsection("Music") {
                         SwitchRow("Show music on the lock screen", s.lockShowMusic) { v -> update { it.copy(lockShowMusic = v) } }
                         PlayerControlRow(s.playerControl) { c -> update { it.copy(playerControl = c) } }
@@ -389,6 +394,10 @@ fun SettingsScreen(
                             else "Off: the classic Quiet look.",
                             QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp),
                         )
+                        if (uwOn) {
+                            SwitchRow("Water on Home", s.homeWater) { v -> update { it.copy(homeWater = v) } }
+                            SwitchRow("Water on the lock screen", s.lockWater) { v -> update { it.copy(lockWater = v) } }
+                        }
                     }
                     block {
                         Label("Theme")
@@ -398,6 +407,22 @@ fun SettingsScreen(
                         ) { i -> update { it.copy(theme = ThemeMode.entries[i]) } }
                         SwitchRow("Reduce motion", s.reducedMotion) { v -> update { it.copy(reducedMotion = v) } }
                         SwitchRow("Ink when opening apps", gesture.ink) { v -> gesturePrefs.setInk(v) }
+                    }
+                    block {
+                        var volOn by remember { mutableStateOf(app.quiet.launcher.feature.volume.VolumePanelService.enabled(ctx)) }
+                        val volState by app.quiet.launcher.feature.volume.VolumePanelService.state.collectAsState()
+                        SwitchRow("Water volume panel", volOn) { v ->
+                            volOn = v
+                            app.quiet.launcher.feature.volume.VolumePanelService.setEnabled(ctx, v)
+                            if (v && !android.provider.Settings.canDrawOverlays(ctx)) ctx.startActivity(
+                                android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + ctx.packageName))
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                        Text(
+                            if (volOn) volState.text else "Meniscus: a glass tube of water at the edge replaces the system volume panel. Needs Shizuku, no accessibility.",
+                            QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp),
+                        )
                     }
                 }
 

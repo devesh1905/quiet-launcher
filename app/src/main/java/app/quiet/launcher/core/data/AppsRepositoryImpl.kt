@@ -70,14 +70,22 @@ class AppsRepositoryImpl(context: Context, private val scope: CoroutineScope) : 
     private val loadMutex = Mutex()
     private val refreshRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    override val apps: StateFlow<List<AppEntry>> = combine(raw.filterNotNull(), metaDao.observeAll()) { list, meta ->
+    init { DemoMode.init(appContext) }
+
+    /** The phone's real list (demo mode leaves this alone; [apps] is what screens see). */
+    private val realApps: StateFlow<List<AppEntry>> = combine(raw.filterNotNull(), metaDao.observeAll()) { list, meta ->
         mergeApps(list, meta)
+    }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** In demo mode ([DemoMode]): a curated list of generic apps instead of the real one. */
+    override val apps: StateFlow<List<AppEntry>> = combine(realApps, DemoMode.state) { list, demo ->
+        if (demo) DemoMode.apps(appContext, list) else list
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val favouriteRows: Flow<List<FavouriteEntity>> = favDao.observeAll()
 
-    override val favourites: Flow<List<AppEntry>> = combine(favouriteRows, apps) { rows, list ->
-        mergeFavourites(rows.map { it.id }, list)
+    override val favourites: Flow<List<AppEntry>> = combine(favouriteRows, realApps, DemoMode.state) { rows, list, demo ->
+        if (demo) DemoMode.favourites(appContext, list) else mergeFavourites(rows.map { it.id }, list)
     }.flowOn(Dispatchers.Default)
 
     init {
@@ -180,6 +188,7 @@ class AppsRepositoryImpl(context: Context, private val scope: CoroutineScope) : 
     private fun userFor(key: AppKey): UserHandle? = userManager.getUserForSerialNumber(key.userSerial)
 
     override fun launch(key: AppKey, sourceBounds: Rect?, options: android.os.Bundle?) {
+        if (DemoMode.isPlaceholder(key)) return // a staged name with no app behind it
         val go = {
             // The focus gate may show a pause / time question first and launch the app itself afterwards
             // (from its own screen, so the Home reveal animation is left out there).
@@ -200,6 +209,7 @@ class AppsRepositoryImpl(context: Context, private val scope: CoroutineScope) : 
     }
 
     override fun openAppInfo(key: AppKey) {
+        if (DemoMode.isPlaceholder(key)) return
         val user = userFor(key) ?: return
         try {
             launcherApps.startAppDetailsActivity(ComponentName(key.packageName, key.activityName), user, null, null)
@@ -209,6 +219,7 @@ class AppsRepositoryImpl(context: Context, private val scope: CoroutineScope) : 
     }
 
     override fun uninstall(key: AppKey) {
+        if (DemoMode.isPlaceholder(key)) return
         val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${key.packageName}"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (key.userSerial != ownSerial) userFor(key)?.let { intent.putExtra(Intent.EXTRA_USER, it) }
@@ -224,8 +235,9 @@ class AppsRepositoryImpl(context: Context, private val scope: CoroutineScope) : 
     }
 
     override suspend fun moveFavourite(from: Int, to: Int): Unit = withContext(Dispatchers.IO) {
+        if (DemoMode.on) return@withContext // the staged list has no order of its own to save
         val allIds = favDao.getAll().map { it.id }
-        val visibleIds = mergeFavourites(allIds, apps.value).map { it.key.id }
+        val visibleIds = mergeFavourites(allIds, realApps.value).map { it.key.id }
         reorderFavourites(allIds, visibleIds, from, to)?.let { favDao.renumber(it) }
     }
 

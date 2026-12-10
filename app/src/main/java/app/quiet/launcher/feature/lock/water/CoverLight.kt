@@ -29,14 +29,15 @@ import kotlin.math.min
 
 /*
  * While a song plays on the Water lock, the cover shapes the painting behind it (the painting stays):
- *  1. a gentle colour grade toward the cover, like a gallery light gel (luminance kept, mix <= 22%);
+ *  1. a gentle colour grade toward the cover, like a gallery light gel (luminance kept, mix <= 13%);
  *  2. the caustics and glints under the water take the cover's light colours, toned so never neon;
- *  3. the floating cover casts soft pools of its colours onto the painting, breathing with the beat.
+ *  3. the cover print casts soft pools of its colours onto the gallery wall, breathing with the beat;
+ *  4. the picture light over the painting warms toward the cover ([lampTint]).
  * Swatch order (NowPlaying.palette, paintingPalette): 0 dark muted, 1 vibrant, 2 muted, 3 light vibrant.
  */
 
 /** Strongest grade (fraction of the gel mixed in). */
-private const val GRADE_MAX = 0.22f
+private const val GRADE_MAX = 0.13f
 
 /** A swatch with its saturation capped and its lightness set: cover colours made gentle. */
 private fun toned(c: Int, satMax: Float, light: Float): Int {
@@ -112,8 +113,8 @@ internal fun rememberBlendedPalette(target: IntArray?): IntArray? {
 }
 
 /**
- * The floating cover's light on the painting: two soft pools in its colours, the stronger one around
- * the raft, a wider and fainter one spilling under it into the water. It breathes with the orb's beat
+ * The cover print's light on the wall: two soft pools in its colours, the stronger one around the
+ * print, a wider and fainter one spilling under it into the water. It breathes with the orb's beat
  * (small amplitude) while the song plays. Drawn in the world layer, so the water bends it; it adds no
  * frames of its own (it redraws on the frames the water and the orb already draw).
  */
@@ -128,19 +129,27 @@ internal fun CoverGlow(host: WaterHost, driver: WaterLockDriver, cover: IntArray
         val r = rect() ?: return@Canvas
         if (k <= 0.002f) return@Canvas
         val pulse = 1f + 0.14f * driver.beatNow
-        val cx = r.center.x + driver.coverX
+        val cx = r.center.x
         val cy = r.center.y
         val side = r.width
-        val r1 = side * 0.95f * (1f + 0.04f * driver.beatNow)
+        val r1 = side * 1.05f * (1f + 0.04f * driver.beatNow)
         drawCircle(
-            Brush.radialGradient(listOf(a.copy(alpha = 0.30f * k * pulse), a.copy(alpha = 0.10f * k * pulse), Color.Transparent), center = Offset(cx, cy), radius = r1),
+            Brush.radialGradient(listOf(a.copy(alpha = 0.17f * k * pulse), a.copy(alpha = 0.06f * k * pulse), Color.Transparent), center = Offset(cx, cy), radius = r1),
             radius = r1, center = Offset(cx, cy), blendMode = BlendMode.Screen,
         )
-        val c2 = Offset(cx, cy + side * 0.55f)
-        val r2 = side * 1.25f
+        val c2 = Offset(cx, cy + side * 0.7f)
+        val r2 = side * 1.4f
         drawCircle(
-            Brush.radialGradient(listOf(b.copy(alpha = 0.16f * k * pulse), Color.Transparent), center = c2, radius = r2),
+            Brush.radialGradient(listOf(b.copy(alpha = 0.09f * k * pulse), Color.Transparent), center = c2, radius = r2),
             radius = r2, center = c2, blendMode = BlendMode.Screen,
         )
     }
+}
+
+/** The picture light's colour: warm lamp light, moved [amount] of the way (at most ~45%) toward the cover's light. */
+internal fun lampTint(cover: IntArray?, amount: Float): Int {
+    val warm = 0xFFFFF0DA.toInt()
+    if (cover == null || cover.size < 4 || amount <= 0.002f) return warm
+    val light = toned(lerp(Color(cover[3]), Color(cover[1]), 0.3f).toArgb(), 0.5f, 0.8f)
+    return lerp(Color(warm), Color(light), 0.45f * amount.coerceIn(0f, 1f)).toArgb()
 }

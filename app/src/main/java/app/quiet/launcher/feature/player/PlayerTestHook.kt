@@ -23,13 +23,19 @@ import java.io.File
  */
 object PlayerTestHook {
     private var checked = false
+    /** Optional staged cover (`fake-cover.jpg` next to `fake-player`) for the first song. */
+    private var cover: Bitmap? = null
     private var on = false
 
     fun active(ctx: Context): Boolean {
         if (!checked) {
             checked = true
             // Debug builds only: release builds never read the file.
-            on = app.quiet.launcher.BuildConfig.DEBUG && runCatching { File(ctx.getExternalFilesDir(null), "fake-player").exists() }.getOrDefault(false)
+            app.quiet.launcher.core.data.DemoMode.init(ctx)
+            // Release builds too while demo mode is on (filming): a staged song, never the owner's music.
+            on = (app.quiet.launcher.BuildConfig.DEBUG || app.quiet.launcher.core.data.DemoMode.on) &&
+                runCatching { File(ctx.getExternalFilesDir(null), "fake-player").exists() }.getOrDefault(false)
+            if (on) cover = runCatching { android.graphics.BitmapFactory.decodeFile(File(ctx.getExternalFilesDir(null), "fake-cover.jpg").path) }.getOrNull()
         }
         return on
     }
@@ -40,6 +46,7 @@ object PlayerTestHook {
 
     private object Fake : NowPlayingRepository {
         private val songs = listOf(
+            Triple("Still Water", "Quiet Underwater", intArrayOf(0xFF1A140C.toInt(), 0xFFC89A5A.toInt(), 0xFF6E5638.toInt(), 0xFFF3DDB4.toInt())),
             Triple("Clair de lune", "Claude Debussy", intArrayOf(0xFF102236.toInt(), 0xFF3F7FC0.toInt(), 0xFF5A7A96.toInt(), 0xFFBFE0F5.toInt())),
             Triple("Gymnopédie No. 1", "Erik Satie", intArrayOf(0xFF2A1A10.toInt(), 0xFFE0913F.toInt(), 0xFF8A5A36.toInt(), 0xFFF6D29A.toInt())),
             Triple("Spiegel im Spiegel", "Arvo Pärt", intArrayOf(0xFF14261A.toInt(), 0xFF5DB37A.toInt(), 0xFF4E7458.toInt(), 0xFFCFF0D5.toInt())),
@@ -49,7 +56,7 @@ object PlayerTestHook {
         override val state = MutableStateFlow<NowPlaying?>(make(0, true, 42_000L))
         override val hasPermission = MutableStateFlow(true)
 
-        private fun art(i: Int): Bitmap = arts.getOrPut(i) {
+        private fun art(i: Int): Bitmap = (if (i == 0) cover else null) ?: arts.getOrPut(i) {
             val p = songs[i].third
             val b = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
             val c = Canvas(b)
@@ -74,7 +81,7 @@ object PlayerTestHook {
         private fun make(i: Int, playing: Boolean, pos: Long): NowPlaying {
             val (title, artist, pal) = songs[i]
             return NowPlaying(
-                track = Track("fake|$i", title, artist, "Test album", "2026", art(i), 214_000L),
+                track = Track("fake|$i", title, artist, if (i == 0) "Gallery 4" else "Test album", "2026", art(i), 214_000L),
                 isPlaying = playing, positionMs = pos, positionUpdatedAt = SystemClock.elapsedRealtime(),
                 speed = 1f, sourcePackage = "fake", palette = pal,
             )

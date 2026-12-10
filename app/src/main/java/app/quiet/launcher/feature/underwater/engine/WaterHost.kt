@@ -5,6 +5,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Offset
@@ -80,6 +81,8 @@ class WaterHost internal constructor() {
     internal var h = 0f
     internal var dp = 1f
     internal var still = false
+    /** Water switched off in Settings: nothing is drawn by the shader and nothing simulates (glass sits still). */
+    var off by mutableStateOf(false)
     internal var running = false
     /**
      * True while the frame loop runs (anything moving or shimmering); false while it holds. Drives the
@@ -124,6 +127,14 @@ class WaterHost internal constructor() {
     private var tParY = 0f
     /** The pitch the phone is usually held at (slow average of gy): the painting centres on it. */
     private var neutralGy = Float.NaN
+    /**
+     * The tilt and pitch the water and the painting follow: the smoothed sensor through a little
+     * play ([TILT_PLAY], [GY_PLAY]), so they move with every real turn of the phone (lagging it by
+     * under a degree) but not with hand tremor. Without it a phone held in the hand never let the
+     * water rest: the slosh and the lean chased the tremor at the full display rate.
+     */
+    private var heldTilt = 0f
+    private var heldGy = Float.NaN
 
     // ---- palette (sRGB 0..1)
     internal val pDk = FloatArray(3); internal val pAc = FloatArray(3); internal val pMd = FloatArray(3)
@@ -314,7 +325,21 @@ class WaterHost internal constructor() {
         if (id !in 0 until g.n || !g.used[id]) return
         if (g.tx[id] != cx || g.ty[id] != cy || g.tw[id] != halfW || g.th[id] != halfH) {
             g.tx[id] = cx; g.ty[id] = cy; g.tw[id] = halfW; g.th[id] = halfH
+            if (still) settleGlass(id)       // no simulation runs: the body sits at its target
             wake()
+        }
+    }
+
+    /**
+     * Still water (reduced motion, battery saver): the simulation never steps, so bodies would stay where
+     * they were created. Put body [id] (or all with -1) exactly on its target, at rest, fully faded in.
+     */
+    internal fun settleGlass(id: Int = -1) {
+        val g = sim.glass
+        for (i in 0 until g.n) {
+            if ((id >= 0 && i != id) || !g.used[i]) continue
+            g.snap(i)
+            g.squash[i] = 0f; g.vsquash[i] = 0f; g.bob[i] = 0f; g.vbob[i] = 0f; g.rot[i] = 0f; g.vrot[i] = 0f
         }
     }
 
@@ -333,7 +358,7 @@ class WaterHost internal constructor() {
     }
 
     /** Fade the body toward [a] (0..1); at 0 it shrinks away. */
-    fun glassAlpha(id: Int, a: Float) { if (id in 0 until sim.glass.n && sim.glass.tAlpha[id] != a) { sim.glass.tAlpha[id] = a; wake() } }
+    fun glassAlpha(id: Int, a: Float) { if (id in 0 until sim.glass.n && sim.glass.tAlpha[id] != a) { sim.glass.tAlpha[id] = a; if (still) sim.glass.alpha[id] = a; wake() } }
     /** A finger holds the body: it follows its target stiffly and reports waterline crossings. */
     fun holdGlass(id: Int, held: Boolean) { if (id in 0 until sim.glass.n) { sim.glass.held[id] = held; wake() } }
     /** Push the body (px/s). */
@@ -458,10 +483,11 @@ class WaterHost internal constructor() {
      * pitch relative to how the phone is usually held. A soft, slightly underdamped spring.
      */
     private fun stepParallax() {
-        if (neutralGy.isNaN()) neutralGy = gy
-        neutralGy += (gy - neutralGy) * (STEP / 2.8f)
+        val g = if (heldGy.isNaN()) gy else heldGy
+        if (neutralGy.isNaN()) neutralGy = g
+        neutralGy += (g - neutralGy) * (STEP / 2.8f)
         tParX = (-tilt / 0.5f).coerceIn(-1f, 1f)
-        tParY = ((neutralGy - gy) / 2.6f).coerceIn(-1f, 1f)
+        tParY = ((neutralGy - g) / 2.6f).coerceIn(-1f, 1f)
         val k = 38f; val c = 2f * sqrt(k) * 0.8f
         vParX += (k * (tParX - parX) - c * vParX) * STEP; parX += vParX * STEP
         vParY += (k * (tParY - parY) - c * vParY) * STEP; parY += vParY * STEP
@@ -493,7 +519,20 @@ class WaterHost internal constructor() {
     /** Display rate: a finger, a burst, drops or rings, real motion, or anything else changed just now. */
     internal fun fullRate(now: Long): Boolean =
         fingers > 0 || now < fullUntil || now - lastWake < WAKE_FULL_MS || sim.dropsAlive > 0 || sim.ringsAlive > 0 ||
-            energy() > FULL_ENERGY
+            sim.energy() + sim.glass.energy(dp) + leanRateEnergy() > FULL_ENERGY
+
+    /**
+     * The painting's lean counts toward the display rate only once it really travels (a few dp of lag):
+     * the slow settle after a small turn moves well under a dp per frame, so 30 fps shows it the same.
+     */
+    private fun leanRateEnergy(): Float {
+        val e = parallaxEnergy()
+        return if (e <= 0f) 0f else (e - 1.3f) * 0.25f
+    }
+
+    /** Backlash: [held] stays until [v] leaves the band around it, then follows [v] at the band's edge. */
+    private fun play(held: Float, v: Float, band: Float): Float =
+        if (v > held + band) v - band else if (v < held - band) v + band else held
 
     /** One displayed frame: fixed 120 Hz substeps; [dt] already clamped. */
     internal fun frame(dt: Float) {
@@ -504,7 +543,8 @@ class WaterHost internal constructor() {
             val now = SystemClock.uptimeMillis()
             if (reasonT == 0L) reasonT = now
             if (now - reasonT >= 10_000L) {
-                android.util.Log.i("QuietWater", "frames/10s by reason " + reasonCount.joinToString(",") + " full=" + fullRate(now) + " e=" + energy())
+                android.util.Log.i("QuietWater", "frames/10s by reason " + reasonCount.joinToString(",") + " full=" + fullRate(now) + " e=" + energy() +
+                    " (sim " + sim.energy() + " glass " + sim.glass.energy(dp) + " lean " + parallaxEnergy() + ")")
                 reasonCount.fill(0); reasonT = now
             }
         }
@@ -529,7 +569,9 @@ class WaterHost internal constructor() {
             time += STEP
             gx += (rawGx - gx) * 0.08f; gy += (rawGy - gy) * 0.08f
             val plane = sqrt(gx * gx + gy * gy)
-            tilt = if (plane > 2.5f && gy > 0.8f) (gx / gy).coerceIn(-0.7f, 0.7f) else 0f
+            heldTilt = play(heldTilt, if (plane > 2.5f && gy > 0.8f) (gx / gy).coerceIn(-0.7f, 0.7f) else 0f, TILT_PLAY)
+            heldGy = if (heldGy.isNaN()) gy else play(heldGy, gy, GY_PLAY)
+            tilt = heldTilt
             sim.step(STEP, tilt)
             stepParallax()
         }
@@ -562,6 +604,7 @@ class WaterHost internal constructor() {
         measure()
         if (w <= 0f) { staticDirty = true; return }
         sim.settle()
+        settleGlass()
         // Drops that were falling land at once.
         for (i in 0 until WaterSim.MAX_DROPS) { val cb = dropCb[i]; dropCb[i] = null; cb?.invoke(sim.dropX[i], waterY(sim.dropX[i])) }
         tick++
@@ -578,6 +621,9 @@ class WaterHost internal constructor() {
         const val BOTTOM = 0.93f
         private const val REST_ENERGY = 1.2f
         private const val FULL_ENERGY = 10f
+        /** Tilt play (gx/gy, ~0.7 deg) and pitch play (m/s^2 of gy, ~1 deg held upright): above hand tremor. */
+        private const val TILT_PLAY = 0.012f
+        private const val GY_PLAY = 0.12f
         /** The idle shimmer after the last stir (at 30 fps), then the loop holds. */
         private const val SHIMMER_MS = 3000L
         /** How long the ambient life runs after Home appears, an unlock or the last touch (then it eases still). */

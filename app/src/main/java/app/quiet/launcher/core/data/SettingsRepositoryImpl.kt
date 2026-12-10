@@ -68,6 +68,10 @@ private object K {
     val receiptMinute = intPreferencesKey("receiptMinute")
     val playerControl = stringPreferencesKey("playerControl")
     val lockCharging = stringPreferencesKey("lockCharging")
+    val artZoomTilt = booleanPreferencesKey("artZoomTilt")
+    val artZoomTour = booleanPreferencesKey("artZoomTour")
+    val homeWater = booleanPreferencesKey("homeWater")
+    val lockWater = booleanPreferencesKey("lockWater")
 }
 
 /** Parses an enum by name, falling back to [default] for missing or unknown values. */
@@ -103,6 +107,10 @@ internal fun Preferences.toSettings(): LauncherSettings {
         receiptMinute = this[K.receiptMinute] ?: d.receiptMinute,
         playerControl = this[K.playerControl].toEnumOr(d.playerControl),
         lockCharging = this[K.lockCharging].toEnumOr(d.lockCharging),
+        artZoomTilt = this[K.artZoomTilt] ?: d.artZoomTilt,
+        artZoomTour = this[K.artZoomTour] ?: d.artZoomTour,
+        homeWater = this[K.homeWater] ?: d.homeWater,
+        lockWater = this[K.lockWater] ?: d.lockWater,
     )
 }
 
@@ -133,4 +141,8 @@ internal fun MutablePreferences.writeSettings(s: LauncherSettings) {
     this[K.receiptMinute] = s.receiptMinute
     this[K.playerControl] = s.playerControl.name
     this[K.lockCharging] = s.lockCharging.name
+    this[K.artZoomTilt] = s.artZoomTilt
+    this[K.artZoomTour] = s.artZoomTour
+    this[K.homeWater] = s.homeWater
+    this[K.lockWater] = s.lockWater
 }

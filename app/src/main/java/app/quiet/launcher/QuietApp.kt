@@ -17,6 +17,7 @@ class QuietApp : Application() {
     override fun onCreate() {
         super.onCreate()
         app.quiet.launcher.designsystem.Fonts.init(this)
+        app.quiet.launcher.core.data.DemoMode.init(this) // staged content for filming, if it was left on
         // A crash or reboot while the lock screen was up must not leave a 10 s timeout behind.
         if (!getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) app.quiet.launcher.feature.lock.LockTimeout.restore(this)
         container = AppContainer(this)
@@ -30,6 +31,7 @@ class QuietApp : Application() {
         app.quiet.launcher.service.LockService.startIfEnabled(this)
         app.quiet.launcher.feature.monochrome.MonochromeController.get(this).start()
         app.quiet.launcher.feature.focus.FocusService.sync(this)
+        app.quiet.launcher.feature.volume.VolumePanelService.sync(this)
         // Day receipt: off the main thread, a prefs read and at most one inexact alarm per boot.
         container.appScope.launch { app.quiet.launcher.feature.receipt.ReceiptScheduler.ensure(this@QuietApp) }
     }

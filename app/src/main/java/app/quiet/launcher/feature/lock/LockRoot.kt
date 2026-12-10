@@ -77,7 +77,9 @@ fun LockRoot(startInPicker: Boolean, unlockSignal: Int, onUnlock: () -> Unit, on
     val artIsFavourite = art?.let { a -> favourites.any { it.id == a.id } } == true
     // Bumped when today's painting is added to favourites: the scene shows a small heart.
     var heartPulse by remember { mutableIntStateOf(0) }
-    val np by container.nowPlaying.state.collectAsStateWithLifecycle()
+    // (A fake song only in debug builds with the adb test file: see PlayerTestHook.)
+    val musicRepo = remember { app.quiet.launcher.feature.player.PlayerTestHook.repoOr(ctx, container.nowPlaying) }
+    val np by remember { app.quiet.launcher.feature.player.PlayerTestHook.nowPlaying(ctx, container.nowPlaying.state) }.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val haptic = rememberHaptics()
     val density = LocalDensity.current
@@ -86,6 +88,8 @@ fun LockRoot(startInPicker: Boolean, unlockSignal: Int, onUnlock: () -> Unit, on
     val musicHiddenTrackHolder = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        // A new lock screen: an old "open the player" request (an unlock that was cancelled) is void.
+        app.quiet.launcher.feature.lock.water.LockPlayerHandoff.clear()
         container.usage.refresh()
         container.art.refreshIfStale()
     }
@@ -230,9 +234,11 @@ fun LockRoot(startInPicker: Boolean, unlockSignal: Int, onUnlock: () -> Unit, on
             if (waterAvailable) {
                 app.quiet.launcher.feature.lock.water.WaterLockScene(
                     lc, control = if (allowMusic) water else null,
-                    np = if (musicHere) playing else null, repo = container.nowPlaying,
+                    np = if (musicHere) playing else null, repo = musicRepo,
                     onArtLongPress = if (animate) ({ artPressHandled = true; paintingMenu = true }) else null,
                     onMusicLongPress = { artPressHandled = true; musicMenu = true },
+                    // The cover print or its label: unlock, then Home opens its full player.
+                    onOpenPlayer = { app.quiet.launcher.feature.lock.water.LockPlayerHandoff.request(); finishUnlock(-1600f) },
                 )
                 return
             }
@@ -262,6 +268,21 @@ fun LockRoot(startInPicker: Boolean, unlockSignal: Int, onUnlock: () -> Unit, on
                     while (true) {
                         val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                         touchTick++
+                        // The painting close-up owns the screen while it shows: the lock's own gestures stand down.
+                        // Only the pinch that opened it is consumed here (it started on the lock, so the unlock drag
+                        // and the long presses would still see it); later touches go to the close-up untouched, and
+                        // it consumes them itself, so its buttons work and the lock's detectors cancel.
+                        if (!picking && water.zoomOpen) {
+                            if (two.zoomBlock) { e.changes.forEach { it.consume() }; if (e.changes.none { it.pressed }) two.zoomBlock = false }
+                            continue
+                        }
+                        // Two fingers on the painting: open the close-up (and keep the rest of this gesture away from the lock).
+                        if (!picking && e.changes.count { it.pressed } >= 2 &&
+                            water.pinchOnArt(e.changes.filter { it.pressed }.map { it.position }, 24f * density.density)) {
+                            two.held = false; two.job?.cancel(); two.zoomBlock = true
+                            e.changes.forEach { it.consume() }
+                            continue
+                        }
                         // Show-off Flood: hold two fingers still for ~0.7 s. While it shows, a double tap drains it.
                         if (!picking) {
                             val down = e.changes.count { it.pressed }
@@ -344,7 +365,7 @@ fun LockRoot(startInPicker: Boolean, unlockSignal: Int, onUnlock: () -> Unit, on
             val spot = remember(size) { readSensorSpot(size.width, size.height) }
             val ringDp = with(density) { (spot.radius * 2f).toDp() }
             val fadeOut = (1f - progress * 1.6f).coerceIn(0f, 1f)
-            if (!showingMusic) UnlockHint(
+            if (!showingMusic && !water.zoomOpen) UnlockHint(
                 Modifier
                     .offset { androidx.compose.ui.unit.IntOffset(0, (spot.cy - spot.radius - 64.dp.toPx()).toInt()) }
                     .fillMaxWidth()
@@ -373,6 +394,8 @@ fun LockRoot(startInPicker: Boolean, unlockSignal: Int, onUnlock: () -> Unit, on
                         }
                     } else Modifier)
                     .graphicsLayer { alpha = if (waterOn) 0f else (if (unlocking) 1f else fadeOut) * (1f - glassOnRing) },
+                // Hidden under the Water lock (alpha 0) or not in front: no breathing, so no frames for it.
+                breathing = !waterOn && inFront,
             )
         } else {
             // ---------- the gallery of lock screens ----------
@@ -525,4 +548,6 @@ private class ShowOffGesture {
     var lastTapUp = 0L
     /** Two fingers were down in this gesture; stays set until every finger lifts. */
     var sawTwo = false
+    /** The pinch that opened the painting close-up is still down: keep it away from the lock. */
+    var zoomBlock = false
 }
