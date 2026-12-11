@@ -36,7 +36,11 @@ object NotificationRules {
     const val SNOOZE_MS = 24L * 60 * 60 * 1000
 
     /** Never filtered and never shown in the allow list. */
-    val alwaysPassed = setOf("android", "com.android.systemui")
+    /**
+     * Never filtered. Digital Wellbeing's Bedtime and Focus mode notifications are the only way to pause
+     * those modes (and the grayscale Bedtime turns on); hiding them as "ongoing" left Bedtime stuck on.
+     */
+    val alwaysPassed = setOf("android", "com.android.systemui", "com.google.android.apps.wellbeing")
 
     /** Categories that must always reach the user. */
     val protectedCategories = setOf("call", "alarm", "navigation", "transport", "reminder", "event")
@@ -52,6 +56,20 @@ object NotificationRules {
         "com.android.calendar", "com.google.android.calendar", "com.samsung.android.calendar",
         "com.android.deskclock", "com.google.android.deskclock", "com.sec.android.app.clockpackage",
         "com.miui.calendar", "com.android.settings",
+        // Calls and contacts
+        "com.truecaller", "com.google.android.contacts",
+        // People: work and college chat
+        "com.microsoft.teams", "com.google.android.apps.dynamite", "com.google.android.apps.classroom",
+        // Money: UPI, bank and card alerts, OTPs, sign-in approvals
+        "com.phonepe.app", "com.google.android.apps.nbu.paisa.user", "com.sbi.lotusintouch", "com.fampay.in",
+        "com.azure.authenticator", "com.google.android.apps.walletnfcrel",
+        // Rides on the way
+        "com.ubercab", "com.olacabs.customer", "com.rapido.passenger", "in.juspay.nammayatri",
+        // Reminders, alarms and finding the phone
+        "com.xiaomi.calendar", "com.google.android.apps.tasks", "com.google.android.keep", "droom.sleepIfUCan",
+        "com.google.android.apps.adm",
+        // Own tools and pushes
+        "co.instinct.mobile", "dev.jarvis.phone", "app.devesh.homecloud", "io.heckel.ntfy", "com.anthropic.claude",
     )
 
     fun decide(
