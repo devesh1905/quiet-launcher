@@ -51,6 +51,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -107,7 +111,7 @@ fun WaterBackdrop(imagePath: String?, palette: IntArray?, covered: () -> Boolean
         val prevSrc = curSrc
         curSrc = b
         if (gallery != null && b.height > 0) gallery.aspect = b.width.toFloat() / b.height
-        if (first || host == null || reduced) {
+        if (first || host == null || reduced || host.calm) {
             cur = b.asImageBitmap(); old = null
             if (first) show.animateTo(1f, tween(700))
             return@LaunchedEffect
@@ -478,7 +482,9 @@ fun UnderwaterHomeContent(
     // Room for the label: a fixed block (one line each), so the layout never chases its own measurement.
     val labelBlock = if (art != null) maxOf(museumH.toFloat(), 52f * dpx) + 10f * dpx else 0f
     val top0 = textBottom + 18f * dpx
-    val bottom0 = boxH - bottomH - 8f * dpx
+    // The swipe hint's line under the list (until it has done its job) comes off the bottom.
+    val hintOn = app.quiet.launcher.feature.gesture.QuietHints.swipeHint
+    val bottom0 = boxH - bottomH - 8f * dpx - (if (hintOn) 20f * dpx else 0f)
     val minFrame = 120f * dpx
     // Every favourite keeps its place (up to seven): resting bubbles take their row from the painting
     // first (it eases a little smaller with the shelf), and only below its smallest size from the list.
@@ -507,6 +513,7 @@ fun UnderwaterHomeContent(
     }
     DisposableEffect(gallery) { onDispose { gallery?.art = androidx.compose.ui.geometry.Rect.Zero } }
     val listTopWant = if (hangs) frameBottom + labelBlock else top0
+    LaunchedEffect(Unit) { app.quiet.launcher.feature.gesture.QuietHints.ensure(ctx) }
     // The rows that fit under the label (and the bubbles' row, when they rest there).
     val fit = if (boxH == 0) 5 else ((bottom0 - listTopWant - reserveWant) / rowPx).toInt().coerceIn(1, 7)
     val listBottomMax = bottom0
@@ -562,9 +569,15 @@ fun UnderwaterHomeContent(
             )
             Spacer(Modifier.height(10.dp))
             // The date, and the battery at the other end of its line (on the wall, clear of the painting).
+            // The percentage only while charging: unplugged, the water already shows the level.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BasicText(Format.longDate(minute), style = QType.body(17.sp).copy(color = c.muted, shadow = WaterTextShadow), modifier = Modifier.weight(1f), maxLines = 1)
-                BatteryLine(tier, batteryLevel)
+                val fadeMs = if (Q.reducedMotion) 0 else 1
+                AnimatedVisibility(
+                    visible = charging,
+                    enter = fadeIn(tween(420 * fadeMs, 120 * fadeMs)),
+                    exit = fadeOut(tween(260 * fadeMs)),
+                ) { BatteryLine(tier, batteryLevel) }
             }
             if (oneThing.isNotBlank()) {
                 Spacer(Modifier.height(24.dp))
@@ -601,14 +614,24 @@ fun UnderwaterHomeContent(
                 MuseumLabel(
                     title = a.title, line2 = a.artist,
                     line3 = listOfNotNull(a.year, a.museum).joinToString(", ").ifBlank { null },
+                    // Too long for one line: the year alone (the museum is dropped on Home).
+                    line3Fallback = a.year?.takeIf { a.museum != null },
                     titleStyle = QType.labelTitle(14.sp).copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, lineHeight = 18.sp, shadow = WaterTextShadow),
                     line2Style = QType.secondary(12.sp).copy(shadow = WaterTextShadow),
                     line3Style = QType.small(11.sp).copy(shadow = WaterTextShadow),
                     ink = c.ink.copy(alpha = 0.92f), muted = c.muted,
-                    gap = 1.dp, titleLines = 1,
+                    gap = 1.dp, titleLines = 2,
                 )
             }
         }
+
+        // ---- TalkBack: the painting itself (drawn by the backdrop) as one node over its place.
+        if (a != null && hangs) Box(
+            Modifier
+                .offset { IntOffset(innerLeft.roundToInt(), innerTop.roundToInt()) }
+                .size(with(density) { iw.toDp() }, with(density) { ih.toDp() })
+                .semantics { contentDescription = "Painting: ${a.title} by ${a.artist}" },
+        )
 
         // ---- the favourites: names written on the water under the painting, no card.
         Box(
@@ -641,6 +664,17 @@ fun UnderwaterHomeContent(
             }
         }
 
+        // ---- one line under the list: how to reach All apps and Focus (until each was swiped to 3 times).
+        if (hintOn && ready) {
+            val rows = if (favourites.isEmpty()) 1 else minOf(items.size, 7, fit)
+            val listTop = minOf(listTopWant + reserve, listBottomMax - items.take(fit).size * rowPx).coerceAtLeast(listTopWant)
+            app.quiet.launcher.feature.gesture.SwipeHintLine(
+                Modifier.padding(start = 8.dp).offset { IntOffset(0, (listTop + rows * rowPx + 2f * dpx).roundToInt()) }
+                    .graphicsLayer { alpha = 1f - 0.9f * dock.dim.value },
+                shadow = WaterTextShadow,
+            )
+        }
+
         // ---- bottom: now playing (when music plays) over two small glyphs riding the water.
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomH = it.height }) {
             AnimatedVisibility(
@@ -670,9 +704,9 @@ fun UnderwaterHomeContent(
                 }
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                WaterGlyph(host, QIcon.Phone) { SystemActions.dialer(ctx) }
+                WaterGlyph(host, QIcon.Phone, "Phone") { SystemActions.dialer(ctx) }
                 Spacer(Modifier.weight(1f))
-                WaterGlyph(host, QIcon.Camera) { SystemActions.camera(ctx) }
+                WaterGlyph(host, QIcon.Camera, "Camera") { SystemActions.camera(ctx) }
             }
         }
 
@@ -713,7 +747,7 @@ private fun BatteryLine(tier: ChargeRate.Tier, batteryLevel: Float) {
 
 /** A small plain glyph on the water (no glass): it rises and falls a little as the swell passes over. */
 @Composable
-private fun WaterGlyph(host: WaterHost, icon: QIcon, onClick: () -> Unit) {
+private fun WaterGlyph(host: WaterHost, icon: QIcon, label: String, action: () -> Unit) {
     val at = remember { floatArrayOf(Float.NaN) }
     Box(
         Modifier
@@ -727,7 +761,12 @@ private fun WaterGlyph(host: WaterHost, icon: QIcon, onClick: () -> Unit) {
             .drawBehind {
                 drawCircle(Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.30f), Color.Transparent), center = center, radius = size.minDimension * 0.6f), size.minDimension * 0.6f)
             }
-            .pressable { host.feel(Feel.Clink); onClick() },
+            .semantics {
+                role = androidx.compose.ui.semantics.Role.Button
+                contentDescription = label
+                onClick(label = "Open $label") { action(); true }
+            }
+            .pressable { host.feel(Feel.Clink); action() },
         contentAlignment = Alignment.Center,
     ) { QIconView(icon, Q.colors.ink.copy(alpha = 0.92f), size = 22.dp, stroke = 1.4f) }
 }

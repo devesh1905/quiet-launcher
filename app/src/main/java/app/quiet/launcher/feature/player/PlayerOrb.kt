@@ -41,7 +41,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -192,7 +194,12 @@ fun PlayerOrb(
             .semantics {
                 role = Role.Button
                 contentDescription = if (np.isPlaying) "Pause. Drag sideways to change song" else "Play. Drag sideways to change song"
-                onClick { repo.playPause(); true }
+                onClick(label = if (np.isPlaying) "Pause" else "Play") { repo.playPause(); true }
+                customActions = listOf(
+                    CustomAccessibilityAction(if (np.isPlaying) "Pause" else "Play") { repo.playPause(); true },
+                    CustomAccessibilityAction("Next song") { repo.next(); true },
+                    CustomAccessibilityAction("Previous song") { repo.previous(); true },
+                )
             }
             .pointerInput(state) {
                 awaitEachGesture {

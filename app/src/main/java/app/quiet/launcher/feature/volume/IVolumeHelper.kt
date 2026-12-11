@@ -20,6 +20,8 @@ interface IVolumeHelper : IInterface {
     fun restoreSystem(): String
     /** The controller AudioService holds now (SystemUI's, before Quiet takes over), or null. */
     fun current(): IBinder?
+    /** Tell AudioService whether the panel is on screen: key presses only change the volume while it is. */
+    fun setVisible(controller: IBinder, visible: Boolean)
     fun destroy()
 
     abstract class Stub : Binder(), IVolumeHelper {
@@ -28,7 +30,7 @@ interface IVolumeHelper : IInterface {
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code == INTERFACE_TRANSACTION) { reply?.writeString(DESCRIPTOR); return true }
-            if (code !in listOf(T_CODES, T_REGISTER, T_LOUD, T_RESTORE, T_CURRENT, T_DESTROY)) return super.onTransact(code, data, reply, flags)
+            if (code !in listOf(T_CODES, T_REGISTER, T_LOUD, T_RESTORE, T_CURRENT, T_VISIBLE, T_DESTROY)) return super.onTransact(code, data, reply, flags)
             data.enforceInterface(DESCRIPTOR)
             when (code) {
                 T_CODES -> { val r = controllerCodes(); reply?.writeNoException(); reply?.writeString(r) }
@@ -36,6 +38,7 @@ interface IVolumeHelper : IInterface {
                 T_LOUD -> { allowLoudVolume(); reply?.writeNoException() }
                 T_RESTORE -> { val r = restoreSystem(); reply?.writeNoException(); reply?.writeString(r) }
                 T_CURRENT -> { val r = current(); reply?.writeNoException(); reply?.writeStrongBinder(r) }
+                T_VISIBLE -> { val b = data.readStrongBinder(); val v = data.readInt() != 0; setVisible(b, v); reply?.writeNoException() }
                 T_DESTROY -> { destroy(); reply?.writeNoException() }
             }
             return true
@@ -66,6 +69,7 @@ interface IVolumeHelper : IInterface {
         override fun allowLoudVolume() = call(T_LOUD, {}) { }
         override fun restoreSystem(): String = call(T_RESTORE, {}) { it.readString().orEmpty() }
         override fun current(): IBinder? = call(T_CURRENT, {}) { it.readStrongBinder() }
+        override fun setVisible(controller: IBinder, visible: Boolean) = call(T_VISIBLE, { it.writeStrongBinder(controller); it.writeInt(if (visible) 1 else 0) }) { }
         override fun destroy() = call(T_DESTROY, {}) { }
     }
 
@@ -76,6 +80,7 @@ interface IVolumeHelper : IInterface {
         const val T_LOUD = IBinder.FIRST_CALL_TRANSACTION + 2
         const val T_RESTORE = IBinder.FIRST_CALL_TRANSACTION + 3
         const val T_CURRENT = IBinder.FIRST_CALL_TRANSACTION + 4
+        const val T_VISIBLE = IBinder.FIRST_CALL_TRANSACTION + 5
         /** Shizuku's server calls this code to destroy a user service. */
         const val T_DESTROY = 16777115
     }

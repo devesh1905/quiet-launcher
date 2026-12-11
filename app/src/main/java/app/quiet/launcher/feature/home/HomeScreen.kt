@@ -16,6 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,13 +113,35 @@ fun HomeScreen(
         }
         awake = false
     }
+    // Home's swipe hint: a horizontal swipe seen here (read only, never consumed) and Home then leaving
+    // the pager's front counts as All apps (finger moved left) or Focus (right) opened by a swipe.
+    // [swipe]: the gesture's start x, y and its horizontal direction (-1 / 0 / +1); [swipeAt]: when (uptime ms).
+    val swipe = remember { floatArrayOf(0f, 0f, 0f) }
+    val swipeAt = remember { longArrayOf(0L) }
+    LaunchedEffect(isActive) {
+        if (isActive || swipe[2] == 0f || android.os.SystemClock.uptimeMillis() - swipeAt[0] > 1500L) return@LaunchedEffect
+        val toApps = swipe[2] < 0f
+        swipe[2] = 0f
+        // Only once the page has really gone (a swipe that springs back to Home is cancelled here).
+        kotlinx.coroutines.delay(450)
+        app.quiet.launcher.feature.gesture.QuietHints.swiped(ctx, toApps)
+    }
     SharedTransitionLayout(
         Modifier.fillMaxSize().pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
-                    awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                     lastTouch[0] = android.os.SystemClock.uptimeMillis()
                     if (!awake) awake = true
+                    val ch = e.changes.firstOrNull() ?: continue
+                    if (ch.pressed && !ch.previousPressed) { swipe[0] = ch.position.x; swipe[1] = ch.position.y; swipe[2] = 0f }
+                    else if (ch.pressed && e.changes.size == 1) {
+                        val dx = ch.position.x - swipe[0]; val dy = ch.position.y - swipe[1]
+                        if (kotlin.math.abs(dx) > 40.dp.toPx() && kotlin.math.abs(dx) > 2f * kotlin.math.abs(dy)) {
+                            swipe[2] = if (dx < 0f) -1f else 1f
+                            swipeAt[0] = android.os.SystemClock.uptimeMillis()
+                        }
+                    }
                 }
             }
         }
@@ -332,7 +358,9 @@ private fun HomeContent(
         BoxWithConstraints(Modifier.weight(1f)) {
           // Rows shrink to the space left (40-52 dp) so every favourite fits; type scales with them.
           val shown = favourites.take(7)
-          val rowH = if (shown.isEmpty()) 52.dp else (maxHeight / shown.size).coerceIn(40.dp, 52.dp)
+          // The swipe hint's line (until it has done its job) comes off the rows' share.
+          val hintH = if (app.quiet.launcher.feature.gesture.QuietHints.swipeHint) 24.dp else 0.dp
+          val rowH = if (shown.isEmpty()) 52.dp else ((maxHeight - hintH) / shown.size).coerceIn(40.dp, 52.dp)
           val fontSp = (26f * (rowH / 52.dp)).coerceAtLeast(21f)
           Column {
             shown.forEach { app ->
@@ -354,6 +382,7 @@ private fun HomeContent(
                     style = QType.secondary(15.sp).copy(color = c.muted),
                 )
             }
+            app.quiet.launcher.feature.gesture.SwipeHintLine(Modifier.padding(top = 8.dp))
           }
         }
 
@@ -380,15 +409,22 @@ private fun HomeContent(
             }
         }
         Row(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            Box(Modifier.size(52.dp).pressable { SystemActions.dialer(ctx) }, contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.size(52.dp).cornerAction("Phone") { SystemActions.dialer(ctx) }.pressable { SystemActions.dialer(ctx) }, contentAlignment = Alignment.CenterStart) {
                 QIconView(QIcon.Phone, c.muted)
             }
             Spacer(Modifier.weight(1f))
-            Box(Modifier.size(52.dp).pressable { SystemActions.camera(ctx) }, contentAlignment = Alignment.CenterEnd) {
+            Box(Modifier.size(52.dp).cornerAction("Camera") { SystemActions.camera(ctx) }.pressable { SystemActions.camera(ctx) }, contentAlignment = Alignment.CenterEnd) {
                 QIconView(QIcon.Camera, c.muted)
             }
         }
     }
+}
+
+/** TalkBack for a corner shortcut (phone, camera): a named button that runs [onClick]. Touch target is the caller's (>= 48 dp). */
+internal fun Modifier.cornerAction(label: String, action: () -> Unit): Modifier = this.semantics {
+    role = androidx.compose.ui.semantics.Role.Button
+    contentDescription = label
+    onClick(label = "Open $label") { action(); true }
 }
 
 @Composable
@@ -426,26 +462,36 @@ private fun BatteryHairline(level: Float, charging: Boolean) {
 @Composable
 internal fun UsageBlock(usage: UsageToday, compact: Boolean, onClick: () -> Unit, shadow: androidx.compose.ui.graphics.Shadow? = null) {
     val c = Q.colors
-    val over = usage.totalMs - usage.budgetMs
+    val isOver = Format.overBudget(usage.totalMs, usage.budgetMs)
+    // Past the budget the words step up one shade (same grey family, no colour), so it reads as such.
+    val tone = if (isOver) c.ink.copy(alpha = 0.86f) else c.muted
+    val pickups = if (usage.pickups == 1) "1 pickup" else "${usage.pickups} pickups"
     Column(Modifier.fillMaxWidth().pressable(pressedScale = 0.99f, pressedAlpha = 0.75f, onClick = onClick)) {
         AnimatedContent(compact, label = "usage", transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(150)) }) { small ->
             if (small) {
                 BasicText(
-                    "${Format.duration(usage.totalMs)} of ${Format.duration(usage.budgetMs)} today, ${usage.pickups} pickups",
-                    style = QType.secondary(15.sp).copy(color = c.muted, shadow = shadow),
+                    Format.usageLine(usage.totalMs, usage.budgetMs, usage.pickups),
+                    style = QType.secondary(15.sp).copy(color = tone, shadow = shadow),
                 )
             } else {
                 Column {
                     Row(verticalAlignment = Alignment.Bottom) {
-                        BasicText(Format.duration(usage.totalMs), style = QType.number(44.sp).copy(color = c.ink))
+                        // Over: the big figure is how far over ("17m over your 2h today"); else the day so far.
+                        BasicText(
+                            Format.duration(if (isOver) usage.totalMs - usage.budgetMs else usage.totalMs),
+                            style = QType.number(44.sp).copy(color = c.ink),
+                        )
                         Spacer(Modifier.width(10.dp))
                         BasicText(
-                            if (over > 0) "over your ${Format.duration(usage.budgetMs)} by ${Format.duration(over)}"
-                            else "of ${Format.duration(usage.budgetMs)} today",
-                            style = QType.secondary(15.sp).copy(color = c.muted),
+                            when {
+                                usage.budgetMs <= 0L -> "today"
+                                isOver -> "over your ${Format.duration(usage.budgetMs)} today"
+                                else -> "of your ${Format.duration(usage.budgetMs)} today"
+                            },
+                            style = QType.secondary(15.sp).copy(color = tone),
                             modifier = Modifier.padding(bottom = 4.dp).weight(1f),
                         )
-                        BasicText("${usage.pickups} pickups", style = QType.secondary(15.sp).copy(color = c.muted), modifier = Modifier.padding(bottom = 4.dp))
+                        BasicText(pickups, style = QType.secondary(15.sp).copy(color = c.muted), modifier = Modifier.padding(bottom = 4.dp))
                     }
                     Spacer(Modifier.height(24.dp))
                     DayStrip(usage.hourlyMinutes, usage.currentHourIndex)

@@ -42,9 +42,13 @@ import kotlin.math.roundToInt
  * Bottom sheet that tracks the finger: it slides up on a spring, follows a downward drag 1:1,
  * rubber-bands upward, and closes when the projected fling lands past half its height.
  * Never fades, so it is never see-through at rest (DESIGN-NOTES §4).
+ *
+ * [solid]: Quiet Underwater only. The sheet's fill stays at 95 % over its frost and the page behind
+ * dims to the classic scrim (about 30 % of its brightness), for sheets opened over Home's own type
+ * (the app actions), where a see-through sheet would show the names behind its rows.
  */
 @Composable
-fun QuietSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun QuietSheet(visible: Boolean, onDismiss: () -> Unit, solid: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     var heightPx by remember { mutableFloatStateOf(2000f) }
     val offset = remember { Animatable(2000f) }
     var shown by remember { mutableStateOf(false) }
@@ -68,16 +72,16 @@ fun QuietSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable Col
     if (LocalWater.current != null && app.quiet.launcher.feature.underwater.LocalWaterTop.current != null) {
         val key = remember { Any() }
         app.quiet.launcher.feature.underwater.OnWaterTop(key, z = 100) {
-            SheetBody(offset, heightPx, { heightPx = it }, onDismiss, content)
+            SheetBody(offset, heightPx, { heightPx = it }, onDismiss, solid, content)
         }
-    } else SheetBody(offset, heightPx, { heightPx = it }, onDismiss, content)
+    } else SheetBody(offset, heightPx, { heightPx = it }, onDismiss, solid, content)
 }
 
 @Composable
 private fun SheetBody(
     offset: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
     heightPx: Float, onHeight: (Float) -> Unit,
-    onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit,
+    onDismiss: () -> Unit, solid: Boolean, content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = Q.colors
     val scope = rememberCoroutineScope()
@@ -90,7 +94,7 @@ private fun SheetBody(
         Box(
             Modifier.fillMaxSize()
                 .graphicsLayer { alpha = progress }
-                .background(if (water != null) UnderwaterScrim else c.scrim)
+                .background(if (water != null && !solid) UnderwaterScrim else c.scrim)
                 .pointerInput(Unit) { detectTapGestures { onDismiss() } }
         )
         Column(
@@ -100,7 +104,7 @@ private fun SheetBody(
                 .onSizeChanged { onHeight(it.height.toFloat().coerceAtLeast(1f)) }
                 .offset { IntOffset(0, offset.value.roundToInt()) }
                 .then(
-                    if (water != null && glassId >= 0) Modifier.frostedSheet(water, glassId, c.raised)
+                    if (water != null && glassId >= 0) Modifier.frostedSheet(water, glassId, c.raised, if (solid) SOLID_TINT else SHEET_TINT)
                     else Modifier.background(c.raised, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 )
                 .drawBehind { drawLine(c.line, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
@@ -142,6 +146,8 @@ private val UnderwaterScrim = androidx.compose.ui.graphics.Color(0x73000000)
  * world shows at <= 23 % of its brightness: ink >= 13:1, muted >= 5:1 (WCAG AA).
  */
 private const val SHEET_TINT = 0.8f
+/** [QuietSheet] solid: nearly opaque, so nothing behind the sheet reads through its rows. */
+private const val SOLID_TINT = 0.95f
 private val SheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
 
 /**
@@ -149,22 +155,22 @@ private val SheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
  * and its fill turns translucent as the frost condenses: opaque until the glass is in, never sharp
  * water behind the type.
  */
-private fun Modifier.frostedSheet(host: WaterHost, id: Int, fill: androidx.compose.ui.graphics.Color): Modifier =
+private fun Modifier.frostedSheet(host: WaterHost, id: Int, fill: androidx.compose.ui.graphics.Color, tint: Float): Modifier =
     rigidGlass(host, id, extendBottom = 64f * host.dp)
         .drawBehind {
             host.tick
             val a = smooth(host.glassAlphaNow(id))
-            drawOutline(SheetShape.createOutline(size, layoutDirection, this), fill.copy(alpha = 1f - (1f - SHEET_TINT) * a))
+            drawOutline(SheetShape.createOutline(size, layoutDirection, this), fill.copy(alpha = 1f - (1f - tint) * a))
         }
 
 @Composable
-fun SheetAction(text: String, onClick: () -> Unit) {
+fun SheetAction(text: String, color: androidx.compose.ui.graphics.Color? = null, onClick: () -> Unit) {
     val c = Q.colors
     Box(
         Modifier.fillMaxWidth().height(56.dp).pressable(pressedScale = 0.99f, onClick = onClick)
             .drawBehind { drawLine(c.line, Offset(0f, size.height), Offset(size.width, size.height), 1f) },
         contentAlignment = Alignment.CenterStart,
-    ) { BasicText(text, style = QType.body().copy(color = c.ink)) }
+    ) { BasicText(text, style = QType.body().copy(color = color ?: c.ink)) }
 }
 
 /** Long-press actions for one app. */
@@ -182,9 +188,13 @@ fun AppActionsSheet(app: AppEntry?, onDismiss: () -> Unit, onBlock: (String) -> 
     if (app != null) last = app
     val a = last
 
-    QuietSheet(visible = app != null, onDismiss = onDismiss) {
+    QuietSheet(visible = app != null, onDismiss = onDismiss, solid = true) {
         if (a == null) return@QuietSheet
-        BasicText(a.label, style = QType.labelTitle(24.sp).copy(color = c.ink), modifier = Modifier.padding(vertical = 12.dp))
+        BasicText(
+            a.label, style = QType.row(22.sp).copy(color = c.ink), maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.padding(vertical = 12.dp),
+        )
         if (renaming) {
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 BasicTextField(
@@ -201,13 +211,15 @@ fun AppActionsSheet(app: AppEntry?, onDismiss: () -> Unit, onBlock: (String) -> 
             return@QuietSheet
         }
         val isFav = favs.any { it.key == a.key }
-        SheetAction(if (isFav) "Remove from Home" else "Add to Home") { scope.launch { repo.setFavourite(a.key, !isFav) }; onDismiss() }
-        SheetAction("Block for a while") { onBlock(a.key.packageName); onDismiss() }
+        SheetAction(if (isFav) "Remove from favourites" else "Add to favourites") { scope.launch { repo.setFavourite(a.key, !isFav) }; onDismiss() }
+        SheetAction("Block for…") { onBlock(a.key.packageName); onDismiss() }
         SheetAction("Rename") { renaming = true }
         if (a.label != a.systemLabel) SheetAction("Restore name") { scope.launch { repo.rename(a.key, null) }; onDismiss() }
-        SheetAction(if (a.hidden) "Unhide" else "Hide from the list") { scope.launch { repo.setHidden(a.key, !a.hidden) }; onDismiss() }
+        SheetAction(if (a.hidden) "Unhide" else "Hide from All apps") { scope.launch { repo.setHidden(a.key, !a.hidden) }; onDismiss() }
         SheetAction("App info") { repo.openAppInfo(a.key); onDismiss() }
-        SheetAction("Uninstall") { repo.uninstall(a.key); onDismiss() }
+        // Uninstall stands apart, last and quieter, so it is never hit on the way to App info.
+        Spacer(Modifier.height(16.dp))
+        SheetAction("Uninstall", color = c.muted) { repo.uninstall(a.key); onDismiss() }
         Spacer(Modifier.height(8.dp))
     }
 }

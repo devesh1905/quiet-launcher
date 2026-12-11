@@ -9,7 +9,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -43,9 +48,12 @@ fun GalleryFrame(
     shadow: Dp = 0.dp,
     contentKey: Any? = art,
     crossfadeMs: Int = 600,
+    /** For TalkBack, e.g. "Painting: <title> by <artist>"; null leaves the frame silent. */
+    contentDescription: String? = null,
 ) {
     BoxWithConstraints(
         modifier
+            .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier)
             .then(if (shadow > 0.dp) Modifier.shadow(shadow, RectangleShape, clip = false, ambientColor = Color.Black, spotColor = Color.Black) else Modifier)
             .background(matColor),
     ) {
@@ -75,7 +83,11 @@ fun TypographicCover(title: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** Museum label: italic title, then artist, then album/year/museum. */
+/**
+ * Museum label: italic title (up to [titleLines], wrapping at words), then artist, then
+ * album/year/museum. A title still too long is cut at a word with "…", never mid-word. When
+ * [line3] does not fit its line, [line3Fallback] (e.g. the year alone) takes its place.
+ */
 @Composable
 fun MuseumLabel(
     title: String,
@@ -90,15 +102,49 @@ fun MuseumLabel(
     gap: Dp = 6.dp,
     titleLines: Int = 2,
     align: Alignment.Horizontal = Alignment.Start,
+    line3Fallback: String? = null,
 ) {
     Column(modifier, horizontalAlignment = align) {
-        BasicText(title, style = titleStyle.copy(color = ink), maxLines = titleLines, overflow = TextOverflow.Ellipsis)
+        WordSafeText(title, titleStyle.copy(color = ink), titleLines)
         Spacer(Modifier.height(gap))
         BasicText(line2, style = line2Style.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (!line3.isNullOrBlank()) {
-            BasicText(line3, style = line3Style.copy(color = muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            var short by remember(line3, line3Fallback) { mutableStateOf(false) }
+            val fb = line3Fallback?.takeIf { it.isNotBlank() }
+            BasicText(
+                if (short && fb != null) fb else line3,
+                style = line3Style.copy(color = muted), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                onTextLayout = { r -> if (!short && fb != null && r.hasVisualOverflow) short = true },
+            )
         }
     }
+}
+
+/**
+ * [text] in at most [maxLines] lines; past that it is cut back to the last whole word that fits,
+ * with "…" (BasicText's own ellipsis would cut mid-word). Settles in a frame or two, only when it overflows.
+ */
+@Composable
+private fun WordSafeText(text: String, style: TextStyle, maxLines: Int) {
+    var shown by remember(text, maxLines) { mutableStateOf(text) }
+    // The width the text was cut for: given more room later, it starts again from the whole title.
+    val cutFor = remember(text, maxLines) { intArrayOf(Int.MAX_VALUE) }
+    BasicText(
+        shown, style = style, maxLines = maxLines, overflow = TextOverflow.Clip,
+        onTextLayout = { r ->
+            val w = r.layoutInput.constraints.maxWidth
+            if (shown != text && w > cutFor[0]) { cutFor[0] = Int.MAX_VALUE; shown = text; return@BasicText }
+            if (!r.hasVisualOverflow || r.lineCount == 0) return@BasicText
+            val base = shown.removeSuffix("…").trimEnd()
+            if (base.length < 2) return@BasicText
+            cutFor[0] = minOf(cutFor[0], w)
+            val end = r.getLineEnd(r.lineCount - 1, visibleEnd = true).coerceIn(1, base.length)
+            val cut = base.lastIndexOf(' ', end - 1)
+            val next = (if (cut > 0) base.substring(0, cut) else base.substring(0, (end - 1).coerceAtLeast(1)))
+                .trimEnd(' ', ',', ';', ':', '-', '–') + "…"
+            if (next.length < shown.length) shown = next
+        },
+    )
 }
 
 /**

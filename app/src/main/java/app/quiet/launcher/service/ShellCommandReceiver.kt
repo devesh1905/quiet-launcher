@@ -1,6 +1,8 @@
 package app.quiet.launcher.service
 
 import app.quiet.launcher.feature.underwater.UnlockWatch
+import app.quiet.launcher.feature.ebb.Ebb
+import app.quiet.launcher.feature.ebb.EbbStore
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -25,6 +27,7 @@ import app.quiet.launcher.feature.volume.VolumePanelService
  *       --es cmd notif_setup --es allow "com.whatsapp,com.google.android.gm" --ez enable true
  *   ... --es cmd favourites --es labels "WhatsApp,Gmail"
  *   ... --es cmd demo --ez on true      (demo mode for filming; false turns it off)
+ *   ... --es cmd ebb --ez test true [--ez dry true]   (the screenshot card, for the newest screenshot)
  */
 class ShellCommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -53,12 +56,22 @@ class ShellCommandReceiver : BroadcastReceiver() {
                     }
                     "focus_import" -> focusImport(app, intent)
                     // Volume panel: --ez on true|false   --ez test true (show it as if a key was pressed)
+                    //   --ez dual true (the call + media pair, as in a call with music playing)
                     "volume" -> android.os.Handler(android.os.Looper.getMainLooper()).post {
                         val v = VolumePanelService
                         if (intent.hasExtra("on")) v.setEnabled(app, intent.getBooleanExtra("on", false))
                         if (intent.getBooleanExtra("test", false)) v.send(app, v.ACTION_TEST)
+                        if (intent.getBooleanExtra("expanded", false)) v.send(app, v.ACTION_TEST_EXPANDED)
                         if (intent.getBooleanExtra("reregister", false)) v.send(app, v.ACTION_REREGISTER)
+                        if (intent.getBooleanExtra("dual", false)) v.send(app, v.ACTION_TEST_DUAL)
                         Log.i("Quiet", "volume state ${v.state.value}")
+                    }
+                    // Ebb (screenshots that leave): --ez test true shows the card for the newest screenshot;
+                    // add --ez dry true to schedule nothing.
+                    "ebb" -> {
+                        if (intent.getBooleanExtra("test", false)) Ebb.test(app, intent.getBooleanExtra("dry", false))
+                        else Ebb.start(app)
+                        Log.i("Quiet", "ebb on=${EbbStore.enabled(app)} items=${EbbStore.snapshot(app).size}")
                     }
                     // Quiet Underwater test knobs: --ei shader 0..3  --ez still true|false  --ez logfeel true|false
                     "water" -> android.os.Handler(android.os.Looper.getMainLooper()).post {

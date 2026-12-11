@@ -49,6 +49,14 @@ internal fun rememberWaterTop(): WaterTop = remember { WaterTop() }
 /** Draws what screens put on the top layer. Place it right after the world box, the same size. */
 @Composable
 internal fun WaterTopLayer(top: WaterTop, modifier: Modifier = Modifier.fillMaxSize()) {
+    // Hands Home's gallery to the water (it sits in the same tree): the waterline keeps clear of the
+    // framed painting, and the water pauses while Home is off screen.
+    val host = app.quiet.launcher.feature.underwater.engine.LocalWater.current
+    val gallery = LocalGallery.current
+    DisposableEffect(host, gallery) {
+        host?.gallery = gallery
+        onDispose { if (host != null && host.gallery === gallery) host.gallery = null }
+    }
     Box(modifier) {
         for (e in top.entries) key(e.key) { e.content() }
     }

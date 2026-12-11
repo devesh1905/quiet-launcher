@@ -34,11 +34,26 @@ object Format {
         else "%d:%02d".format(((t.hour + 11) % 12) + 1, t.minute)
     }
 
-    /** "Saturday, 14 November" in the device locale order. */
+    /** "Thursday, 10 December": one order everywhere (Home and every lock scene), names in the device language. */
     fun longDate(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
         val t = Instant.ofEpochMilli(epochMs).atZone(zone)
-        val pattern = if (Locale.getDefault().country == "US") "EEEE, MMMM d" else "EEEE, d MMMM"
-        return t.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+        return t.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault()))
+    }
+
+    /** More than a minute past the budget (a budget of 0 is no budget). */
+    fun overBudget(totalMs: Long, budgetMs: Long): Boolean = budgetMs > 0L && totalMs - budgetMs >= 60_000L
+
+    /**
+     * The day in one line: "1h 40m of your 2h today · 53 pickups", or past the budget
+     * "17m over your 2h today · 53 pickups". With no budget: "1h 40m today · 53 pickups".
+     */
+    fun usageLine(totalMs: Long, budgetMs: Long, pickups: Int): String {
+        val head = when {
+            budgetMs <= 0L -> "${duration(totalMs)} today"
+            overBudget(totalMs, budgetMs) -> "${duration(totalMs - budgetMs)} over your ${duration(budgetMs)} today"
+            else -> "${duration(totalMs)} of your ${duration(budgetMs)} today"
+        }
+        return "$head · " + if (pickups == 1) "1 pickup" else "$pickups pickups"
     }
 
     @Suppress("unused")

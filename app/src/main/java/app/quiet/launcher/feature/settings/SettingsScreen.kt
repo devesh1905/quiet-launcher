@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -88,6 +89,7 @@ import app.quiet.launcher.core.platform.Permissions
 import app.quiet.launcher.designsystem.Q
 import app.quiet.launcher.designsystem.QType
 import app.quiet.launcher.designsystem.lockFace
+import app.quiet.launcher.feature.ebb.EbbState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -106,7 +108,29 @@ private data class PermissionStatus(
     val notifications: Boolean,
     val overlay: Boolean,
     val battery: Boolean,
+    // Optional: each one only matters for the feature named on its row.
+    val admin: Boolean = false,
+    val writeSettings: Boolean = false,
+    val dnd: Boolean = false,
+    val shizuku: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
+    // Screenshots (Ebb)
+    val photos: Boolean = false,
+    val allFiles: Boolean = false,
 )
+
+private enum class ShizukuStatus(val text: String) {
+    NOT_INSTALLED("Not installed"), NOT_RUNNING("Not running"), NOT_ALLOWED("Not allowed"), ALLOWED("Allowed"),
+}
+
+private fun readShizuku(ctx: Context): ShizukuStatus {
+    if (app.quiet.launcher.feature.volume.VolumePanelService.shizukuIntent(ctx) == null) return ShizukuStatus.NOT_INSTALLED
+    val running = runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false)
+    if (!running) return ShizukuStatus.NOT_RUNNING
+    val allowed = runCatching {
+        rikka.shizuku.Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+    return if (allowed) ShizukuStatus.ALLOWED else ShizukuStatus.NOT_ALLOWED
+}
 
 private fun readStatus(ctx: Context) = PermissionStatus(
     home = Permissions.isDefaultLauncher(ctx),
@@ -114,6 +138,12 @@ private fun readStatus(ctx: Context) = PermissionStatus(
     notifications = Permissions.hasNotificationAccess(ctx),
     overlay = Permissions.canDrawOverlays(ctx),
     battery = Permissions.isIgnoringBatteryOptimizations(ctx),
+    admin = runCatching { app.quiet.launcher.feature.focus.LockController.isAdminActive(ctx) }.getOrDefault(false),
+    writeSettings = android.provider.Settings.System.canWrite(ctx),
+    dnd = ctx.getSystemService(android.app.NotificationManager::class.java)?.isNotificationPolicyAccessGranted == true,
+    shizuku = readShizuku(ctx),
+    photos = app.quiet.launcher.feature.ebb.EbbMedia.canRead(ctx),
+    allFiles = app.quiet.launcher.feature.ebb.EbbMedia.allFiles(ctx),
 )
 
 private fun styleName(style: LockStyle) = when (style) {
@@ -132,6 +162,7 @@ private object Page {
     const val ART = "art"
     const val LOOK = "look"
     const val GESTURES = "gestures"
+    const val SCREENSHOTS = "screenshots"
     const val PERMISSIONS = "permissions"
     const val ABOUT = "about"
 }
@@ -190,6 +221,8 @@ fun SettingsScreen(
     val rootList = rememberLazyListState()
     val reduced = Q.reducedMotion
     val back = { page = Page.ROOT }
+    val ebbVersion by app.quiet.launcher.feature.ebb.EbbStore.settingsVersion.collectAsState()
+    val photosAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { status = readStatus(ctx) }
 
     Box(Modifier.fillMaxSize().background(app.quiet.launcher.feature.underwater.overlayScreenBg())) {
         AnimatedContent(
@@ -237,12 +270,30 @@ fun SettingsScreen(
                             ) { page = Page.ART }
                         }
                         item {
+                            val uwSupported = app.quiet.launcher.feature.underwater.engine.Underwater.supported
+                            val uwOn by remember { app.quiet.launcher.feature.underwater.engine.UnderwaterPrefs.get(ctx) }.on.collectAsState()
                             GroupRow(
                                 "Look and motion",
-                                themeName(s.theme) + if (s.reducedMotion) ", reduced motion" else "",
+                                listOfNotNull(
+                                    themeName(s.theme),
+                                    if (uwSupported) "Underwater ${if (uwOn) "on" else "off"}" else null,
+                                    if (s.reducedMotion) "reduced motion" else null,
+                                ).joinToString(", "),
                             ) { page = Page.LOOK }
                         }
                         item { GroupRow("Gestures", "Swipes, letters, the haptic clock") { page = Page.GESTURES } }
+                        item {
+                            val ebb = app.quiet.launcher.feature.ebb.EbbStore
+                            val summary = remember(ebbVersion) {
+                                val ch = ebb.choice(ctx)
+                                when {
+                                    !ebb.enabled(ctx) -> "Off"
+                                    ch.keeps -> "On, kept unless you choose"
+                                    else -> "Leave after ${ch.pill}"
+                                }
+                            }
+                            GroupRow("Screenshots", summary) { page = Page.SCREENSHOTS }
+                        }
                         item {
                             GroupRow(
                                 "Permissions",
@@ -423,6 +474,19 @@ fun SettingsScreen(
                             if (volOn) volState.text else "Meniscus: a glass tube of water at the edge replaces the system volume panel. Needs Shizuku, no accessibility.",
                             QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp),
                         )
+                        if (volOn) {
+                            // After a reboot Shizuku is stopped: start it here, or let Shizuku start itself.
+                            val shizuku = app.quiet.launcher.feature.volume.VolumePanelService.shizukuIntent(ctx)
+                            ValueRow(
+                                if (volState == app.quiet.launcher.feature.volume.VolumePanelService.State.NO_SHIZUKU) "Start Shizuku" else "Open Shizuku",
+                                if (shizuku == null) "Not installed" else "",
+                                shizuku?.let { i -> { runCatching { ctx.startActivity(i) } } },
+                            )
+                            Text(
+                                "Shizuku stops when the phone restarts. Until it runs again, the system volume panel is used, and a notification offers to start it. To skip that, turn on \"Start on boot\" in Shizuku's settings (works on Wi-Fi).",
+                                QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(top = 8.dp, bottom = 8.dp),
+                            )
+                        }
                     }
                 }
 
@@ -447,19 +511,58 @@ fun SettingsScreen(
                     }
                 }
 
+                Page.SCREENSHOTS -> {
+                    // Screenshots are private: this page can't be captured while it is open.
+                    app.quiet.launcher.feature.ebb.EbbSecureWindow()
+                    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+                    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(30_000) } }
+                    val items by remember { app.quiet.launcher.feature.ebb.EbbStore.items(ctx) }.collectAsState()
+                    SubPage("Screenshots", back) {
+                        screenshotsPage(ctx, ebbVersion, status, items, now, onAskPhotos = {
+                            photosAsk.launch(app.quiet.launcher.feature.ebb.EbbMedia.readPermission)
+                        })
+                    }
+                }
+
                 Page.PERMISSIONS -> SubPage("Permissions", back) {
                     block {
-                        PermissionRow("Default home app", status.home) {
+                        Label("What each one is for")
+                        PermissionRow("Default home app", "Makes Quiet your Home screen.", status.home) {
                             Permissions.launch(ctx, Permissions.defaultLauncherIntent(ctx))
                         }
-                        PermissionRow("Usage access", status.usage) { Permissions.launch(ctx, Permissions.usageAccessIntent(ctx)) }
-                        PermissionRow("Notification access", status.notifications) {
-                            Permissions.launch(ctx, Permissions.notificationAccessIntent(ctx))
+                        PermissionRow("Usage access", "Screen time, and knowing which app is open.", status.usage) {
+                            Permissions.launch(ctx, Permissions.usageAccessIntent(ctx))
                         }
-                        PermissionRow("Display over other apps", status.overlay) {
+                        PermissionRow(
+                            "Notification access",
+                            "Now playing and the notification filter. Read on the phone only, never sent anywhere.",
+                            status.notifications,
+                        ) { Permissions.launch(ctx, Permissions.notificationAccessIntent(ctx)) }
+                        PermissionRow("Display over other apps", "Pauses before apps, the time bar and the lock screen.", status.overlay) {
                             Permissions.launch(ctx, Permissions.overlayIntent(ctx))
                         }
-                        PermissionRow("Battery", status.battery) { Permissions.launch(ctx, Permissions.batteryIntent(ctx)) }
+                        PermissionRow("Battery", "Lets timers and the lock screen keep running.", status.battery) {
+                            Permissions.launch(ctx, Permissions.batteryIntent(ctx))
+                        }
+                        PermissionRow("Device admin", "Double tap to lock.", status.admin, optional = true) {
+                            val lc = app.quiet.launcher.feature.focus.LockController
+                            Permissions.launch(ctx, lc.adminIntent(ctx))
+                        }
+                        PermissionRow("Modify system settings", "A short screen timeout while Quiet's lock screen shows.", status.writeSettings, optional = true) {
+                            Permissions.launch(
+                                ctx,
+                                android.content.Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.packageName)),
+                            )
+                        }
+                        PermissionRow("Do Not Disturb access", "Silences notifications during focus sessions.", status.dnd, optional = true) {
+                            Permissions.launch(ctx, android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                        }
+                        val shizukuOpen = app.quiet.launcher.feature.volume.VolumePanelService.shizukuIntent(ctx)
+                        PermissionRow(
+                            "Shizuku", "The water volume panel.", status.shizuku == ShizukuStatus.ALLOWED,
+                            optional = true, statusText = status.shizuku.text,
+                            onClick = shizukuOpen?.let { i -> { runCatching { ctx.startActivity(i) }; Unit } },
+                        )
                         if (Permissions.isXiaomi()) {
                             ValueRow("Show on lock screen and pop-ups", "Open", onClick = {
                                 Permissions.launch(ctx, Permissions.xiaomiLockScreenIntent(ctx))
@@ -519,6 +622,124 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+/** Settings › Screenshots (Ebb): screenshots that leave on their own. */
+@Suppress("UNUSED_PARAMETER")
+private fun LazyListScope.screenshotsPage(
+    ctx: Context,
+    version: Int, // re-read the settings when it changes
+    status: PermissionStatus,
+    items: List<app.quiet.launcher.feature.ebb.EbbItem>,
+    now: Long,
+    onAskPhotos: () -> Unit,
+) {
+    val ebb = app.quiet.launcher.feature.ebb.EbbStore
+    val media = app.quiet.launcher.feature.ebb.EbbMedia
+    val engine = app.quiet.launcher.feature.ebb.Ebb
+    val on = ebb.enabled(ctx)
+    val choice = ebb.choice(ctx)
+    block {
+        if (!media.supported) {
+            Text("Needs Android 11 or later.", QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(vertical = 12.dp))
+            return@block
+        }
+        SwitchRow("Screenshots leave on their own", on) { v ->
+            ebb.setEnabled(ctx, v)
+            engine.start(ctx)
+            if (v && !status.photos) onAskPhotos()
+        }
+        Text(
+            "After a screenshot, a small card asks how long to keep it. It leaves the gallery when the time comes. Nothing about it shows on Home or the lock screen.",
+            QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(top = 8.dp, bottom = 8.dp),
+        )
+    }
+    if (!media.supported) return
+    if (on) subsection("If you don't choose") {
+        val all = app.quiet.launcher.feature.ebb.EbbChoice.entries
+        SegmentedRow(all.map { it.pill }, selected = all.indexOf(choice)) { i -> ebb.setChoice(ctx, all[i]) }
+    }
+    subsection("Access") {
+        PermissionRow("Photos access", "Sees each new screenshot as it is taken.", status.photos) {
+            if (!status.photos) onAskPhotos() else Permissions.launch(ctx, Permissions.appDetailsIntent(ctx))
+        }
+        PermissionRow("All files access", "Deletes without asking each time; keeps them 7 days first", status.allFiles, optional = true) {
+            Permissions.launch(
+                ctx,
+                android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + ctx.packageName)),
+            )
+        }
+        PermissionRow("Display over other apps", "The small card after each screenshot.", status.overlay) {
+            Permissions.launch(ctx, Permissions.overlayIntent(ctx))
+        }
+        if (!status.allFiles) Text(
+            "Without All files access, Quiet asks once for each batch with the system's delete prompt, and nothing is held back.",
+            QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(top = 8.dp),
+        )
+    }
+    val waiting = items.filter { it.state == EbbState.WAITING || it.state == EbbState.DUE }.sortedBy { it.deleteAt }
+    if (waiting.isNotEmpty()) subsection("Waiting to leave") {
+        waiting.forEach { item ->
+            EbbRow(
+                item,
+                if (item.state == EbbState.DUE) "Ready to leave" else "Leaves in ${app.quiet.launcher.feature.ebb.ebbLeft(item.deleteAt - now)}",
+            ) {
+                EbbButton("Keep") { engine.keep(ctx, item.mediaId) }
+                Spacer(Modifier.width(6.dp))
+                EbbButton("Leave now") { engine.leaveNow(ctx, item.mediaId) }
+            }
+        }
+    }
+    val held = items.filter { it.state == EbbState.HELD }.sortedByDescending { it.leftAt }
+    if (held.isNotEmpty()) subsection("Held for 7 days") {
+        Text(
+            "Out of the gallery, kept privately by Quiet in case you need one back.",
+            QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(bottom = 4.dp),
+        )
+        held.forEach { item ->
+            EbbRow(item, "Gone for good in ${app.quiet.launcher.feature.ebb.ebbLeft(item.leftAt + ebb.HOLD_MS - now)}") {
+                EbbButton("Restore") { engine.restore(ctx, item.mediaId) }
+            }
+        }
+    }
+    val freed = ebb.freedThisMonth(items)
+    if (freed > 0) block {
+        Text(
+            "Freed ${app.quiet.launcher.feature.ebb.ebbSize(freed)} this month",
+            QType.secondary(), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(top = 24.dp),
+        )
+    }
+}
+
+@Composable
+private fun EbbRow(
+    item: app.quiet.launcher.feature.ebb.EbbItem,
+    line: String,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = RowHeight).padding(horizontal = Gutter, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            app.quiet.launcher.feature.ebb.EbbThumb(item, Modifier.size(width = 36.dp, height = 56.dp))
+            Spacer(Modifier.width(14.dp))
+            Text(line, QType.secondary(14.sp), Q.colors.ink, Modifier.weight(1f), maxLines = 2)
+            actions()
+        }
+        Hairline()
+    }
+}
+
+@Composable
+private fun EbbButton(text: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        Modifier.height(36.dp).clip(shape).border(1.dp, Q.colors.edge, shape)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, QType.secondary(14.sp), Q.colors.ink, maxLines = 1) }
 }
 
 private fun formatMinutes(min: Int): String {
@@ -744,14 +965,40 @@ private fun ValueRow(title: String, value: String, onClick: (() -> Unit)?) {
     }
 }
 
+/**
+ * One permission: its name, one line on what it is for, and whether it is granted. Tapping opens
+ * the system page that grants it. [optional] ones say "Off" rather than "Needs access".
+ */
 @Composable
-private fun PermissionRow(title: String, granted: Boolean, onClick: () -> Unit) {
-    RowBase(onClick) {
-        Text(title, QType.body(), Q.colors.ink, Modifier.weight(1f))
-        Text(
-            if (granted) "On" else "Needs access", QType.secondary(),
-            if (granted) Q.colors.ink else Q.colors.muted,
-        )
+private fun PermissionRow(
+    title: String,
+    purpose: String,
+    granted: Boolean,
+    optional: Boolean = false,
+    statusText: String? = null,
+    onClick: (() -> Unit)?,
+) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = RowHeight)
+                .then(
+                    if (onClick != null) Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick,
+                    ) else Modifier,
+                )
+                .padding(horizontal = Gutter, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, QType.body(), Q.colors.ink)
+                Text(purpose, QType.secondary(14.sp), Q.colors.muted, Modifier.padding(top = 2.dp))
+            }
+            Text(
+                statusText ?: if (granted) "Granted" else if (optional) "Off" else "Needs access", QType.secondary(),
+                if (granted) Q.colors.ink else Q.colors.muted, Modifier.padding(start = 12.dp),
+            )
+        }
+        Hairline()
     }
 }
 

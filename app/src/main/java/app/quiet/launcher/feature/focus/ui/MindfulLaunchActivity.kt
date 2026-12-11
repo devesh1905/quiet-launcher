@@ -106,7 +106,11 @@ internal fun MindfulLaunch(
     // At least one screen tall, so the weighted spacer pins "Not now" to the bottom.
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)) {
         Spacer(Modifier.height(48.dp))
-        Txt(FocusCopy.gateQuestion(label, params.askIntention), QType.question(34.sp), c.ink)
+        // The question shows only while it can be answered; after that the heading just names the app.
+        Txt(
+            if (step == LaunchStep.INTENTION) FocusCopy.gateQuestion(label, true) else FocusCopy.pauseHeading(label),
+            QType.question(34.sp), c.ink,
+        )
         AnimatedContent(
             targetState = step,
             transitionSpec = {
@@ -151,6 +155,7 @@ private fun PauseAndChoose(params: GateParams, intention: String?, onChoose: (In
         if (intention != null) {
             Txt("“$intention.”", QType.labelTitle(20.sp), c.muted, Modifier.padding(top = 12.dp))
             FocusCopy.intentionEcho(intention)?.let { Txt(it, QType.secondary(), c.muted, Modifier.padding(top = 4.dp)) }
+            FocusCopy.gateNote(params)?.let { Txt(it, QType.secondary(), c.muted, Modifier.padding(top = 4.dp)) }
         } else {
             FocusCopy.gateNote(params)?.let { Txt(it, QType.secondary(), c.muted, Modifier.padding(top = 12.dp)) }
         }
@@ -177,10 +182,11 @@ private fun PauseAndChoose(params: GateParams, intention: String?, onChoose: (In
         }
         if (custom && pause.done) {
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                StepButton(plus = false, label = "Fewer minutes") { customMinutes = (customMinutes - 5).coerceAtLeast(1) }
+                StepButton(plus = false, label = "Fewer minutes", enabled = customMinutes > 1) { customMinutes = (customMinutes - 5).coerceAtLeast(1) }
                 Txt("$customMinutes min", QType.number(32.sp), c.ink, Modifier.width(120.dp), TextAlign.Center)
-                StepButton(plus = true, label = "More minutes") { customMinutes = (customMinutes + 5).coerceAtMost(180) }
+                StepButton(plus = true, label = "More minutes", enabled = customMinutes < 180) { customMinutes = (customMinutes + 5).coerceAtMost(180) }
             }
+            Txt("1 to 180 minutes", QType.secondary(14.sp), c.muted, Modifier.padding(top = 4.dp))
             SolidButton("Use $customMinutes min", Modifier.padding(top = 12.dp)) { onChoose(customMinutes, intention) }
         }
     }

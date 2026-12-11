@@ -94,8 +94,12 @@ import kotlin.math.sqrt
  * below the live waterline, as the engine's glass does (absorb .65). Between the keys the live water
  * shows through, and each press sends a real ripple into it.
  *
- * The key preview is a magnifying bead (lens .9) drawn by the same shader in a second, small pass,
- * fused to its key by a smooth-min neck while it pops out.
+ * The key preview is a magnifying bead (lens .9) drawn by the same shader in a second, small pass.
+ *
+ * Calm by design: thin rims, a low specular, almost no shadow, no overshoot or neck between bead and
+ * key, and glyphs drawn flat on top (never refracted, never scaled by the press). A press reads as a
+ * brighter face and rim. The ?123 key swaps the letters for digits and common punctuation (the same
+ * key positions, so the springs carry over); ABC swaps back; it resets to letters on close.
  */
 
 /** Height of the keyboard above the navigation bar (the list pads by this while it is up). */
@@ -106,18 +110,29 @@ private const val ROW_DP = 54f
 private const val MAX_KEYS = 32
 private const val TAG = "QuietKeys"
 
-private enum class KeyKind { Letter, Space, Back, Mic, Sys, Go }
+private enum class KeyKind { Letter, Space, Back, Mic, Sys, Go, Mode }
 
 private class GKey(val kind: KeyKind, val ch: Char, val row: Int, val units: Float, val desc: String)
 
-private fun buildKeys(voice: Boolean): List<GKey> = buildList {
-    "qwertyuiop".forEach { add(GKey(KeyKind.Letter, it, 0, 1f, it.toString())) }
-    "asdfghjkl".forEach { add(GKey(KeyKind.Letter, it, 1, 1f, it.toString())) }
+/** Letters, or ([digits]) digits and punctuation: the same count per row, so key i is in the same place. */
+private fun buildKeys(voice: Boolean, digits: Boolean): List<GKey> = buildList {
+    val r0 = if (digits) "1234567890" else "qwertyuiop"
+    val r1 = if (digits) "-/:;()&@\"" else "asdfghjkl"
+    val r2 = if (digits) ".,?!'+#" else "zxcvbnm"
+    fun name(ch: Char) = when (ch) {
+        '-' -> "Dash"; '/' -> "Slash"; ':' -> "Colon"; ';' -> "Semicolon"; '(' -> "Open bracket"; ')' -> "Close bracket"
+        '&' -> "Ampersand"; '@' -> "At"; '"' -> "Quote"; '.' -> "Full stop"; ',' -> "Comma"; '?' -> "Question mark"
+        '!' -> "Exclamation mark"; '\'' -> "Apostrophe"; '+' -> "Plus"; '#' -> "Hash"
+        else -> ch.toString()
+    }
+    r0.forEach { add(GKey(KeyKind.Letter, it, 0, 1f, name(it))) }
+    r1.forEach { add(GKey(KeyKind.Letter, it, 1, 1f, name(it))) }
     add(GKey(KeyKind.Sys, ' ', 2, 1.5f, "Use the phone's keyboard"))
-    "zxcvbnm".forEach { add(GKey(KeyKind.Letter, it, 2, 1f, it.toString())) }
+    r2.forEach { add(GKey(KeyKind.Letter, it, 2, 1f, name(it))) }
     add(GKey(KeyKind.Back, ' ', 2, 1.5f, "Delete"))
+    add(GKey(KeyKind.Mode, ' ', 3, 1.5f, if (digits) "Letters" else "Numbers and symbols"))
     if (voice) add(GKey(KeyKind.Mic, ' ', 3, 1.5f, "Search by voice"))
-    add(GKey(KeyKind.Space, ' ', 3, if (voice) 7f else 8.5f, "Space"))
+    add(GKey(KeyKind.Space, ' ', 3, if (voice) 5.5f else 7f, "Space"))
     add(GKey(KeyKind.Go, ' ', 3, 1.5f, "Open the first app"))
 }
 
@@ -198,10 +213,10 @@ private class KbMotion {
             val h = dt / subs
             repeat(subs) {
                 for (i in 0 until MAX_KEYS) {
-                    // Down: a quick firm squash. Up: a looser spring that overshoots (the key pops back).
+                    // Down: a quick firm squash. Up: a near-critical spring (it settles, no wobble).
                     val down = tgt[i] > 0.5f
                     val k = if (down) 3000f else 1000f
-                    val z = if (down) 0.8f else 0.36f
+                    val z = if (down) 0.8f else 0.9f
                     val a = k * (tgt[i] - p[i]) - 2f * z * sqrt(k) * v[i]
                     v[i] += a * h; p[i] += v[i] * h
                 }
@@ -212,7 +227,7 @@ private class KbMotion {
                 }
                 if (!dragging) { val k = 520f; vDrag += (k * (0f - drag) - 2f * 0.8f * sqrt(k) * vDrag) * h; drag += vDrag * h }
                 if (bubKey >= 0) {
-                    run { val k = 1300f; vBubR += (k * (bubRT - bubR) - 2f * 0.52f * sqrt(k) * vBubR) * h; bubR += vBubR * h }
+                    run { val k = 1300f; vBubR += (k * (bubRT - bubR) - 2f * 0.85f * sqrt(k) * vBubR) * h; bubR += vBubR * h }
                     val k = 2600f; val c = 2f * 0.78f * sqrt(k)
                     vBubX += (k * (bubTx - bubX) - c * vBubX) * h; bubX += vBubX * h
                     vBubY += (k * (bubTy - bubY) - c * vBubY) * h; bubY += vBubY * h
@@ -230,8 +245,8 @@ private fun springsBubbleTo(m: KbMotion, g: KbGeo, i: Int, slide: Float) {
     val tx = g.cx[i].coerceIn(r + 4f * dp, g.w - r - 4f * dp)
     val ty = g.cy[i] - g.hh[i] - r - 10f * dp
     if (m.bubKey < 0 || m.bubR < 0.3f) {
-        // Pops out of the key: starts at its centre, small.
-        m.bubX = g.cx[i]; m.bubY = g.cy[i]; m.vBubX = 0f; m.vBubY = 0f
+        // Grows in place above the key, small at first (no flight out of the key, no neck).
+        m.bubX = tx; m.bubY = ty; m.vBubX = 0f; m.vBubY = 0f
         if (m.bubKey < 0) { m.bubR = 0.15f; m.vBubR = 0f }
     }
     m.bubKey = i; m.bubTx = tx; m.bubTy = ty; m.bubRT = 1f; m.bubHideAt = 0L
@@ -297,8 +312,15 @@ internal fun GlassKeyboard(
         res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { voiceDone(it) }
     }
 
-    val keys = remember(hasVoice) { buildKeys(hasVoice) }
-    val geo = remember(keys) { KbGeo(keys) }
+    // Letters, or digits and punctuation (?123); back to letters whenever it closes.
+    var digits by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { if (!open) digits = false }
+    val keysAbc = remember(hasVoice) { buildKeys(hasVoice, digits = false) }
+    val keys123 = remember(hasVoice) { buildKeys(hasVoice, digits = true) }
+    val geoAbc = remember(keysAbc) { KbGeo(keysAbc) }
+    val geo123 = remember(keys123) { KbGeo(keys123) }
+    val keys = if (digits) keys123 else keysAbc
+    val geo = if (digits) geo123 else geoAbc
 
     var alive by remember { mutableStateOf(false) }
     var wantArt by remember { mutableStateOf(false) }
@@ -366,6 +388,7 @@ internal fun GlassKeyboard(
                     KeyKind.Go -> go()
                     KeyKind.Sys -> system()
                     KeyKind.Mic -> runCatching { voice.launch(voiceIntent) }.onFailure { haptics.play(Feel.Thud) }
+                    KeyKind.Mode -> { digits = !digits; Unit }
                 }
             },
             onUndo = { undo() },
@@ -377,9 +400,16 @@ internal fun GlassKeyboard(
     val c = Q.colors
     val measurer = rememberTextMeasurer()
     val labelStyle = QType.body(21.sp).copy(color = c.ink)
+    val modeStyle = QType.body(15.sp).copy(color = c.ink)
     val bubStyle = QType.body(32.sp).copy(color = c.ink)
     val labels = remember(keys, measurer) {
-        Array(keys.size) { i -> if (keys[i].kind == KeyKind.Letter) measurer.measure(keys[i].ch.toString(), labelStyle) else null }
+        Array(keys.size) { i ->
+            when (keys[i].kind) {
+                KeyKind.Letter -> measurer.measure(keys[i].ch.toString(), labelStyle)
+                KeyKind.Mode -> measurer.measure(if (keys === keys123) "ABC" else "?123", modeStyle)
+                else -> null
+            }
+        }
     }
     val bubLabels = remember(keys, measurer) {
         Array(keys.size) { i -> if (keys[i].kind == KeyKind.Letter) measurer.measure(keys[i].ch.toString(), bubStyle) else null }
@@ -392,7 +422,8 @@ internal fun GlassKeyboard(
         val nav = WindowInsets.navigationBars.getBottom(density)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val dp = density.density
-            geo.layout(constraints.maxWidth.toFloat(), dp)
+            geoAbc.layout(constraints.maxWidth.toFloat(), dp)
+            geo123.layout(constraints.maxWidth.toFloat(), dp)
             val hPx = GlassKeyboardHeight.value * dp + nav
             Box(
                 Modifier
@@ -598,7 +629,7 @@ private class KbInput(
         val k = geo.keys[i]
         when (k.kind) {
             KeyKind.Back -> { repeatJob?.cancel(); repeatJob = null }
-            KeyKind.Mic, KeyKind.Sys, KeyKind.Go -> if (geo.hit(x, y - slide()) == i) onKey(k)
+            KeyKind.Mic, KeyKind.Sys, KeyKind.Go, KeyKind.Mode -> if (geo.hit(x, y - slide()) == i) onKey(k)
             else -> {}
         }
     }
@@ -645,8 +676,8 @@ private fun DrawScope.drawKeyboard(
                 val o = i * 4
                 if (i < n) {
                     val pc = m.p[i].coerceIn(-0.5f, 1.3f)
-                    gpu.kr[o] = geo.cx[i] + shiftX; gpu.kr[o + 1] = geo.cy[i] + slide + 2.2f * dp * pc
-                    gpu.kr[o + 2] = geo.hw[i] * (1f - 0.05f * pc); gpu.kr[o + 3] = geo.hh[i] * (1f - 0.08f * pc)
+                    gpu.kr[o] = geo.cx[i] + shiftX; gpu.kr[o + 1] = geo.cy[i] + slide + 1f * dp * pc
+                    gpu.kr[o + 2] = geo.hw[i] * (1f - 0.03f * pc); gpu.kr[o + 3] = geo.hh[i] * (1f - 0.05f * pc)
                     gpu.kc[o] = geo.l[i] + shiftX; gpu.kc[o + 1] = geo.r[i] + shiftX; gpu.kc[o + 2] = pc
                     gpu.kc[o + 3] = geo.keys[i].row * 4f + if (geo.keys[i].kind == KeyKind.Letter) 0f else 1f
                 } else { gpu.kr[o + 2] = 0f; gpu.kc[o] = 0f; gpu.kc[o + 1] = 0f; gpu.kc[o + 3] = -8f }
@@ -674,7 +705,7 @@ private fun DrawScope.drawKeyboard(
                 setFloatUniform("uRowGeo", geo.top + slide, geo.rowH)
                 setFloatUniform("uN", n.toFloat())
                 setFloatUniform("uKR", gpu.kr); setFloatUniform("uKC", gpu.kc)
-                setFloatUniform("uBevel", 9.5f * dp); setFloatUniform("uCorner", 12f * dp)
+                setFloatUniform("uBevel", 5f * dp); setFloatUniform("uCorner", 12f * dp)
                 setFloatUniform("uAlpha", a)
             }
             gpu.keys.common()
@@ -690,25 +721,21 @@ private fun DrawScope.drawKeyboard(
     if (gpu == null || gpuBroken[0]) {
         for (i in 0 until n) {
             val pc = m.p[i].coerceIn(-0.5f, 1.3f)
-            val hw = geo.hw[i] * (1f - 0.05f * pc); val hh = geo.hh[i] * (1f - 0.08f * pc)
-            val cx = geo.cx[i] + shiftX; val cy = geo.cy[i] + slide + 2.2f * dp * pc
-            drawRoundRect(Color.White.copy(alpha = 0.10f * a), Offset(cx - hw, cy - hh), Size(2 * hw, 2 * hh), CornerRadius(12f * dp))
+            val hw = geo.hw[i] * (1f - 0.03f * pc); val hh = geo.hh[i] * (1f - 0.05f * pc)
+            val cx = geo.cx[i] + shiftX; val cy = geo.cy[i] + slide + 1f * dp * pc
+            drawRoundRect(Color.White.copy(alpha = (0.10f + 0.10f * pc.coerceIn(0f, 1f)) * a), Offset(cx - hw, cy - hh), Size(2 * hw, 2 * hh), CornerRadius(12f * dp))
         }
     }
 
-    // Labels ride their keys (sink and squash with the press).
+    // Labels: flat on top of the glass, still under a press (never refracted, scaled or shifted).
     val inkA = ink.copy(alpha = ink.alpha * a * 0.94f)
     for (i in 0 until n) {
-        val pc = m.p[i].coerceIn(-0.5f, 1.3f)
-        val cx = geo.cx[i] + shiftX; val cy = geo.cy[i] + slide + 2.2f * dp * pc
+        val cx = geo.cx[i] + shiftX; val cy = geo.cy[i] + slide
         if (cy - geo.hh[i] > size.height) continue
-        val sc = 1f - 0.06f * pc
         val k = geo.keys[i]
         val lay = labels[i]
-        withTransform({ scale(sc, sc, Offset(cx, cy)) }) {
-            if (lay != null) drawText(lay, inkA, Offset(cx - lay.size.width / 2f, cy - lay.size.height / 2f))
-            else drawIcon(k.kind, cx, cy, dp, ink.copy(alpha = ink.alpha * a * 0.82f))
-        }
+        if (lay != null) drawText(lay, inkA, Offset(cx - lay.size.width / 2f, cy - lay.size.height / 2f))
+        else drawIcon(k.kind, cx, cy, dp, ink.copy(alpha = ink.alpha * a * 0.82f))
     }
 
     // The preview bead above the finger.
@@ -740,11 +767,12 @@ private fun DrawScope.drawKeyboard(
                 gpu.bub.setFloatUniform("uRowGeo", geo.top + slide, geo.rowH)
                 gpu.bub.setFloatUniform("uN", 0f)
                 gpu.bub.setFloatUniform("uKR", gpu.kr); gpu.bub.setFloatUniform("uKC", gpu.kc)
-                gpu.bub.setFloatUniform("uBevel", 12f * dp); gpu.bub.setFloatUniform("uCorner", 12f * dp)
+                gpu.bub.setFloatUniform("uBevel", 8f * dp); gpu.bub.setFloatUniform("uCorner", 12f * dp)
                 gpu.bub.setFloatUniform("uAlpha", a)
                 gpu.bub.setFloatUniform("uMode", 1f)
                 gpu.bub.setFloatUniform("uBub", bx, by, r, a * m.bubR.coerceIn(0f, 1f))
-                gpu.bub.setFloatUniform("uBubKey", gpu.kr[o], gpu.kr[o + 1], gpu.kr[o + 2], gpu.kr[o + 3])
+                // No neck to the key (it merged and split on every press): the bead stands alone.
+                gpu.bub.setFloatUniform("uBubKey", 0f, 0f, 0f, 0f)
                 val pad = 34f * dp
                 val x0 = min(bx - r, gpu.kr[o] - gpu.kr[o + 2]) - pad
                 val x1 = max(bx + r, gpu.kr[o] + gpu.kr[o + 2]) + pad
@@ -872,9 +900,9 @@ half4 shade(float2 xy,float gd,float2 gn,float2 ctr,float lens,float press,float
   if(gd>0. && gd<30.*dp){
     float below=clamp(gn.y*.7+.45,0.,1.);
     float under=smoothstep(-2.,2.,d);
-    float s=exp(-gd/(9.*dp))*(.14+.12*under)*below*a*(1.-.55*pr);
+    float s=exp(-gd/(6.*dp))*(.04+.03*under)*below*a*(1.-.55*pr);
     float ce=(gd-5.*dp)/(2.4*dp);
-    float3 add=uSheen*exp(-ce*ce*.5)*.2*below*under*a*(1.-.4*pr);
+    float3 add=uSheen*exp(-ce*ce*.5)*.06*below*under*a*(1.-.4*pr);
     o=half4(half3(add),half(s));
   }
   if(gd<1.5){
@@ -882,20 +910,21 @@ half4 shade(float2 xy,float gd,float2 gn,float2 ctr,float lens,float press,float
     float s=clamp(-gd/bev,0.,1.);
     float hgt=sqrt(1.-(1.-s)*(1.-s));
     float3 n=normalize(float3(gn*(1.-hgt),hgt+.04));
-    float2 off=-n.xy*(7.+lens*18.)*dp*(.35+.65*hgt)*(1.+.5*pr)-(xy-ctr)*lens*.42*hgt;
+    float2 off=-n.xy*(4.+lens*18.)*dp*(.35+.65*hgt)*(1.+.5*pr)-(xy-ctr)*lens*.42*hgt;
     float2 q=pw+off;
     float3 bc=float3(art(q).r, art(q+off*.08).g, art(q+off*.17).b);
     float dq=d+off.y;
     if(dq>0.) bc=absorb(bc,dq,.65);
-    bc*=smoke*(1.-.12*pr);
+    bc*=smoke;
     float3 gc=bc*.97+uLt*.022;
-    gc+=pow(1.-n.z,3.)*mix(float3(1.),uLt,.4)*.55;
+    gc+=pow(1.-n.z,3.)*mix(float3(1.),uLt,.4)*.25;
     float3 Hg=normalize(float3(-.45,-.6,.65)+float3(0.,0.,1.));
-    gc+=pow(max(dot(n,Hg),0.),90.)*1.3;
-    gc+=pow(max(dot(n,normalize(float3(.5,.55,.7)+float3(0.,0.,1.))),0.),30.)*.16;
-    float rim=1.-smoothstep(0.,1.1*dp,abs(gd+1.2*dp));
-    gc+=rim*(.16+.18*clamp(-gn.y,0.,1.)+.1*pr)*mix(uLt,float3(1.),.5);
-    gc+=uSheen*.05*pr;
+    gc+=pow(max(dot(n,Hg),0.),90.)*.35;
+    gc+=pow(max(dot(n,normalize(float3(.5,.55,.7)+float3(0.,0.,1.))),0.),30.)*.06;
+    float rim=1.-smoothstep(0.,.7*dp,abs(gd+.8*dp));
+    gc+=rim*(.07+.07*clamp(-gn.y,0.,1.)+.16*pr)*mix(uLt,float3(1.),.5);
+    // the pressed state: the face lifts (a clear, quiet highlight, not a wobble)
+    gc+=mix(uLt,float3(1.),.5)*.09*pr+uSheen*.06*pr;
     float ins=(1.-smoothstep(-.75,.75,gd))*clamp(a*1.4,0.,1.);
     o=half4(half3(gc*ins)+o.rgb*half(1.-ins), half(ins)+o.a*half(1.-ins));
   }
@@ -921,7 +950,7 @@ half4 main(float2 xy){
     if(f2>0. && xy.y>U.y){
       float r2=min(uCorner,min(U.z,U.w));
       float du=sdRR(xy-U.xy,U.zw,r2);
-      if(du>0.) sU=exp(-du/(9.*dp))*.2*uAlpha;
+      if(du>0.) sU=exp(-du/(6.*dp))*.05*uAlpha;
     }
     if(f1<.5) return half4(0.,0.,0.,half(sU));
     float r=min(uCorner,min(A.z,A.w));

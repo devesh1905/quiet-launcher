@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
@@ -64,6 +65,13 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -141,6 +149,9 @@ class WaterLockControl {
 
 private val Ink = Color(0xFFEDEBE6)
 
+/** dp kept between the gallery's bottom (with a song) and the sensor's top: the docked drop clears the ring by >= 96 dp. */
+private const val MUSIC_CLEAR = 92f
+
 /**
  * The Water lock theme (Quiet Underwater): a flooded gallery, the same room as the underwater Home.
  * Today's painting hangs in its walnut frame on a dark wall tinted by it, under a brass picture light,
@@ -198,6 +209,8 @@ fun WaterLockScene(
     np?.palette?.let { coverPalHeld.value = it }
     val coverPal = rememberBlendedPalette(coverPalHeld.value)
     val waterOn = container.settings.settings.collectAsStateWithLifecycle().value.lockWater
+    // The waterline glows only while charging; otherwise it is a faint line, not a bright rule across the art.
+    host.menScale = if (battery.charging) 1f else 0.3f
     WaterEngine(host, battery.level, battery.charging, causticPalette(swatches, coverPal, coverFx), reduced = still, visible = true, on = waterOn)
 
     DisposableEffect(control, driver) {
@@ -280,7 +293,9 @@ fun WaterLockScene(
                 // the label band and the label's lean (~8 dp) all end above it.
                 val hintTop = sensorTop - 66f * dp
                 val hintBottom = sensorTop - 28f * dp
-                val spots = galleryLayout(wPx, clockBottom, sensorTop - (86f + (18f - 86f) * musicT) * dp, aspect, musicT, dp)
+                // With a song, the gallery ends [MUSIC_CLEAR] over the sensor, so the play drop docked
+                // under the song's label keeps >= 96 dp of air above the fingerprint ring.
+                val spots = galleryLayout(wPx, clockBottom, sensorTop - (86f + (MUSIC_CLEAR - 86f) * musicT) * dp, aspect, musicT, dp)
                 val spotsNow by rememberUpdatedState(spots)
                 // The water: linear in the battery level, from the bottom of the screen (0%) to half way
                 // up the canvas (100%), so 30-80% stands between the label and the lower part of the frame.
@@ -354,6 +369,14 @@ fun WaterLockScene(
 
                 // ---- the painting's museum label, under the frame (it leans with the painting)
                 val art = ctx.art
+                // TalkBack: the painting (drawn on the wall) as one node over its place.
+                if (art != null) Box(
+                    Modifier
+                        .offset { IntOffset(spots.art.left.roundToInt(), spots.art.top.roundToInt()) }
+                        .width(with(density) { spots.art.width.toDp() })
+                        .height(with(density) { spots.art.height.toDp() })
+                        .semantics { contentDescription = "Painting: ${art.title} by ${art.artist}" },
+                )
                 if (art != null) Box(
                     Modifier
                         .offset { IntOffset(spots.labelLeft.roundToInt(), spots.labelTop.roundToInt()) }
@@ -399,7 +422,11 @@ fun WaterLockScene(
                 val fp = remember(wPx, hPx) { readSensorSpot(wPx.toInt(), hPx.toInt()) }
                 val clearY = spots.songBottom + 2f * orbR + 16f * dp
                 val waterFits = rest + orbR <= hPx - 6f * dp
-                track.onWater = waterOn && np != null && waterFits && (if (track.onWater) rest >= clearY - 8f * dp else rest >= clearY + 8f * dp)
+                // Out on the water only when the line is well clear of the fingerprint drop (96 dp of air
+                // between them); nearer the sensor it stays docked.
+                val fpClear = fp.radius * 0.62f + orbR + 96f * dp
+                val farFromFp = abs(rest - fp.cy) >= fpClear + (if (track.onWater) -8f else 8f) * dp
+                track.onWater = waterOn && np != null && waterFits && farFromFp && (if (track.onWater) rest >= clearY - 8f * dp else rest >= clearY + 8f * dp)
                 if (track.onWater) {
                     track.y = rest
                     track.l = 40f * dp; track.r = wPx - 40f * dp
@@ -421,6 +448,24 @@ fun WaterLockScene(
                 }
                 LaunchedEffect(np?.track?.id, np?.positionUpdatedAt, np?.isPlaying, track.onWater, track.y, track.l, track.r) { driver.nudge() }
                 if (musicT > 0.001f) OrbOnLine(np, host, driver, track, onWaterT = { onWaterT }, alpha = musicT, seek = seek)
+                // TalkBack: the drop's line as one button (touches pass through: semantics only).
+                val npA = np
+                if (npA != null && control != null) Box(
+                    Modifier
+                        .offset { IntOffset(track.l.roundToInt(), (track.y - orbR).roundToInt()) }
+                        .width(with(density) { (track.r - track.l).coerceAtLeast(1f).toDp() })
+                        .height(with(density) { (2f * orbR).toDp() })
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = if (npA.isPlaying) "Pause ${npA.track.title}" else "Play ${npA.track.title}"
+                            onClick(label = if (npA.isPlaying) "Pause" else "Play") { repo.playPause(); true }
+                            customActions = listOf(
+                                CustomAccessibilityAction(if (npA.isPlaying) "Pause" else "Play") { repo.playPause(); true },
+                                CustomAccessibilityAction("Next song") { repo.next(); true },
+                                CustomAccessibilityAction("Previous song") { repo.previous(); true },
+                            )
+                        },
+                )
 
                 // ---- touches: the orb, the print and its label, the painting
                 if (control != null) GalleryTouch(
@@ -861,6 +906,8 @@ private fun SensorDrop(driver: WaterLockDriver) {
         val sp = spot ?: return@Box
         LaunchedEffect(sp) { driver.sensor(sp.cx, sp.cy, sp.radius * 0.62f) }
         Canvas(Modifier.fillMaxSize()) {
+            // A neutral hairline ring at the glass's rim, centred on the sensor, so it reads as a ring.
+            drawCircle(Ink.copy(alpha = 0.30f), sp.radius * 0.62f - 0.5.dp.toPx(), Offset(sp.cx, sp.cy), style = Stroke(1.dp.toPx()))
             val r = sp.radius * 0.34f
             val ink = Ink.copy(alpha = 0.32f)
             val st = 1.1.dp.toPx()

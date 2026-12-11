@@ -16,6 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -28,6 +31,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import app.quiet.launcher.container
 import app.quiet.launcher.designsystem.Haptics
 import app.quiet.launcher.feature.lock.charge.FloatTex
 import app.quiet.launcher.feature.player.tonePalette
@@ -114,8 +118,12 @@ internal class WaterGpu {
         sh.setFloatUniform("uDp", dp)
         sh.setFloatUniform("uRefr", 34f * dp)
         sh.setFloatUniform("uCaus", 9f)
-        sh.setFloatUniform("uCalm", if (c.still) 0.35f else 1f)
+        sh.setFloatUniform("uCalm", if (c.calm) 0.35f else 1f)
         sh.setFloatUniform("uAmb", if (c.still) 0f else s.amb)
+        // Mid page swipe the per-channel dispersion is not seen: one tap instead of three.
+        sh.setFloatUniform("uDisp", 1f) // constant: switching it off mid-swipe showed as a visible pop
+        // Home's tree (the gallery is wired): no glints deep under the surface (they read as dust).
+        sh.setFloatUniform("uSpk", if (c.gallery != null) 0f else 1f)
         for (i in 0 until WaterSim.MAX_DROPS) {
             val vy = s.dropVy[i]
             drops[i * 4] = s.dropX[i]; drops[i * 4 + 1] = s.dropY[i]; drops[i * 4 + 2] = s.dropR[i]
@@ -160,6 +168,7 @@ internal class WaterGpu {
         sh.setFloatUniform("uMergeK", 26f * dp)
         sh.setFloatUniform("uDk", c.pDk); sh.setFloatUniform("uAc", c.pAc); sh.setFloatUniform("uMd", c.pMd)
         sh.setFloatUniform("uLt", c.pLt); sh.setFloatUniform("uSheen", c.pSheen)
+        sh.setFloatUniform("uMen", c.menScale)
         return RenderEffect.createRuntimeShaderEffect(sh, "content")
     }
 
@@ -226,20 +235,27 @@ fun WaterEngine(host: WaterHost, level: Float, charging: Boolean, palette: IntAr
     val resumed = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
     val powerSave = remember(resumed) { ctx.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true }
     val enabled = Build.VERSION.SDK_INT >= 33 && visible && resumed
+    // The real battery (Home passes a fixed level for its waterline): under 20 % and not charging the
+    // water goes still by itself, as with battery saver. 0 = not known yet.
+    val battery by ctx.container.device.battery.collectAsState()
+    val lowBattery = battery.level > 0f && battery.level < LOW_BATTERY && !battery.charging
     // Water off in Settings: no shader, no sensors, no frames; the glass bodies settle where they belong.
-    val still = reduced || powerSave || WaterDebug.forceStill || !on
+    val still = reduced || powerSave || lowBattery || WaterDebug.forceStill || !on
+    // All apps and Focus keep live water; only panes that fully cover it pause it (visible = false).
+    val settle = still
     SideEffect { host.off = !on }
     val tones = remember(palette) { tonePalette(palette) }
     SideEffect {
         host.setPalette(tones, palette?.getOrNull(3))
         host.setLevel(level, charging)
-        host.still = still
+        host.still = settle
+        host.calm = still
     }
 
     // Tilt. While the water moves: the fused gravity sensor (smooth, uses the gyro) at the UI rate.
     // While it holds: the plain accelerometer at 5 Hz, which costs next to nothing and is enough to
     // notice the phone being tilted or picked up (that wakes the loop, which switches back).
-    val sensing = enabled && !still
+    val sensing = enabled && !settle
     val fast = host.awake
     DisposableEffect(sensing, fast) {
         if (!sensing) return@DisposableEffect onDispose { }
@@ -263,12 +279,14 @@ fun WaterEngine(host: WaterHost, level: Float, charging: Boolean, palette: IntAr
     }
 
     val view = androidx.compose.ui.platform.LocalView.current
-    LaunchedEffect(enabled, still) {
-        host.running = enabled && !still
+    LaunchedEffect(enabled, settle) {
+        host.running = enabled && !settle
         host.releaseFingers()
         if (!enabled) { host.awake = false; return@LaunchedEffect }
-        if (still) {
+        if (settle) {
             host.awake = false
+            host.still = true
+            host.markStaticDirty()
             while (true) {
                 if (host.takeStaticDirty()) androidx.compose.runtime.withFrameNanos { host.drawStatic() }
                 host.wakeCh.receive()
@@ -309,6 +327,9 @@ fun WaterEngine(host: WaterHost, level: Float, charging: Boolean, palette: IntAr
     }
     DisposableEffect(Unit) { onDispose { host.running = false } }
 }
+
+/** Below this battery level (not charging) the water is still, as with battery saver. */
+private const val LOW_BATTERY = 0.20f
 
 /**
  * Android 15+: while only the slow shimmer draws, tell the system this view is fine at a low rate,

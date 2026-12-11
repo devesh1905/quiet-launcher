@@ -68,6 +68,18 @@ class VolumeHelper() : IVolumeHelper.Stub() {
         null
     }
 
+    /**
+     * AudioService ignores the first key press while it thinks the panel is hidden (that press only shows
+     * it). SystemUI reports its dialog's visibility here; so must Quiet, or no press ever changes the volume.
+     */
+    override fun setVisible(controller: IBinder, visible: Boolean) {
+        runCatching {
+            val iface = Class.forName("android.media.IVolumeController")
+            val vc = Class.forName("android.media.IVolumeController\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, controller)
+            audio.javaClass.getMethod("notifyVolumeControllerVisible", iface, Boolean::class.javaPrimitiveType).invoke(audio, vc, visible)
+        }
+    }
+
     override fun allowLoudVolume() {
         runCatching { audio.javaClass.getMethod("disableSafeMediaVolume", String::class.java).invoke(audio, "com.android.shell") }
     }

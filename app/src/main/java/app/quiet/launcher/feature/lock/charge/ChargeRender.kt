@@ -39,23 +39,24 @@ internal class FloatTex(val w: Int, val h: Int) {
         BitmapShader(bmps[i], Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR }
     }
     private val buf: ShortBuffer = ByteBuffer.allocateDirect(w * h * 8).order(ByteOrder.nativeOrder()).asShortBuffer()
+    // Written as a plain array (alpha preset to 1) and copied to the direct buffer in one bulk put:
+    // per-element ShortBuffer puts and Half.toHalf were ~5 ms a frame for the ripple grid.
+    private val arr = ShortArray(w * h * 4).also { a -> val one = Half.toHalf(1f); for (i in 3 until a.size step 4) a[i] = one }
     private val mA = Matrix().apply { setTranslate(1e-3f, 0f) }
     private val mB = Matrix().apply { setTranslate(-1e-3f, 0f) }
     private var cur = 0
     private var flip = 0
-    private val one = Half.toHalf(1f)
 
     fun put(i: Int, r: Float, g: Float = 0.5f, b: Float = 0.5f) {
         val o = i * 4
-        buf.put(o, Half.toHalf(r.coerceIn(0f, 1f)))
-        buf.put(o + 1, Half.toHalf(g.coerceIn(0f, 1f)))
-        buf.put(o + 2, Half.toHalf(b.coerceIn(0f, 1f)))
-        buf.put(o + 3, one)
+        arr[o] = half(r); arr[o + 1] = half(g); arr[o + 2] = half(b)
     }
 
     /** Uploads what was put and returns the shader to bind for this frame. */
     fun upload(): Shader {
         cur = 1 - cur
+        buf.rewind()
+        buf.put(arr)
         buf.rewind()
         bmps[cur].copyPixelsFromBuffer(buf)
         buf.rewind()
@@ -63,6 +64,13 @@ internal class FloatTex(val w: Int, val h: Int) {
         shaders[cur].setLocalMatrix(if (flip % 4 < 2) mA else mB)
         return shaders[cur]
     }
+}
+
+/** 0..1 to half float through a table (steps of 1/8192, finer than half precision near 0.5). */
+private val HALF_LUT = ShortArray(8193) { Half.toHalf(it / 8192f) }
+private fun half(v: Float): Short {
+    val i = (v * 8192f + 0.5f).toInt()
+    return HALF_LUT[if (i < 0) 0 else if (i > 8192) 8192 else i]
 }
 
 /** Compiled shaders and their textures; only built on API 33+. */

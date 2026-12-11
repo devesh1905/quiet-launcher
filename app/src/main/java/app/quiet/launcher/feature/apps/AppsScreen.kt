@@ -68,6 +68,14 @@ import app.quiet.launcher.feature.underwater.smooth
 import app.quiet.launcher.feature.underwater.worldRect
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 
 private sealed interface Row {
     data class Letter(val letter: Char) : Row
@@ -183,6 +191,9 @@ fun AppsScreen(
         (1f - abs(water.toWorld(k).x) / water.w).coerceIn(0f, 1f)
     }
     var slabShown by remember { mutableStateOf(false) }
+    // Underwater the page sits right on the painting: secondary type at muted would fall under
+    // 4.5:1 over its bright parts, so it is the ink a little dimmed there (over the scrim below).
+    val secondaryInk = if (water != null) c.ink.copy(alpha = 0.8f) else c.muted
     LaunchedEffect(q.isNotEmpty()) {
         if (q.isNotEmpty()) slabShown = true else { kotlinx.coroutines.delay(420); slabShown = false }
     }
@@ -197,6 +208,9 @@ fun AppsScreen(
                     if (on != onScreen) onScreen = on
                 } else Modifier
             )
+            // Underwater: a scrim weighted to the list side (left), so the names read over a bright
+            // painting; lighter towards the rail, which carries its own smoke.
+            .then(if (water != null) Modifier.drawBehind { drawRect(ListScrim) } else Modifier)
             .windowInsetsPadding(WindowInsets.systemBars).imePadding()
             .then(if (water != null && keysOpen) Modifier.padding(bottom = GlassKeyboardHeight) else Modifier)
     ) {
@@ -233,6 +247,7 @@ fun AppsScreen(
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
             }
+            if (query.isNotEmpty()) ClearButton { query = "" }
             Box(Modifier.size(44.dp).pressable { dismissKeyboard(); onOpenSettings() }, contentAlignment = Alignment.CenterEnd) {
                 QIconView(QIcon.Settings, c.muted, size = 20.dp)
             }
@@ -244,13 +259,16 @@ fun AppsScreen(
             if (slabOn) ResultsSlab(water!!, rows = if (rows.isEmpty()) 1 else rows.size, showing = q.isNotEmpty(), pageAlpha = pageAlpha)
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().padding(start = 24.dp, end = 52.dp),
+                modifier = Modifier.fillMaxSize().padding(start = 24.dp, end = 52.dp)
+                    // Underwater: the rows fade out over the last 24 dp, into the glass keyboard (or
+                    // the navigation bar), instead of being cut off at a hard edge.
+                    .then(if (water != null) Modifier.bottomFade() else Modifier),
                 contentPadding = PaddingValues(top = if (slabOn) SLAB_PAD else 0.dp, bottom = 32.dp),
             ) {
                 items(rows, key = { r -> if (r is Row.App) r.app.key.id else "L" + (r as Row.Letter).letter }) { r ->
                     when (r) {
                         is Row.Letter -> BasicText(
-                            r.letter.toString(), style = QType.small(13.sp).copy(color = c.muted),
+                            r.letter.toString(), style = QType.small(13.sp).copy(color = secondaryInk),
                             modifier = Modifier.padding(top = 18.dp, bottom = 4.dp),
                         )
                         is Row.App -> {
@@ -269,7 +287,7 @@ fun AppsScreen(
                                 BasicText(r.app.label, style = QType.row().copy(color = c.ink), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 if (r.app.isWorkProfile) {
                                     Spacer(Modifier.width(10.dp))
-                                    BasicText("work", style = QType.small(12.sp).copy(color = c.muted))
+                                    BasicText("work", style = QType.small(12.sp).copy(color = secondaryInk))
                                 }
                             }
                           }
@@ -277,7 +295,13 @@ fun AppsScreen(
                     }
                 }
                 if (rows.isEmpty() && q.isNotEmpty()) {
-                    item { BasicText("Nothing called “$query”.", style = QType.secondary().copy(color = c.muted), modifier = Modifier.padding(top = 12.dp)) }
+                    item {
+                        BasicText(
+                            "No apps match “${query.trim()}”", style = QType.body().copy(color = c.ink),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
                 }
             }
             if (q.isEmpty() && letterIndex.isNotEmpty()) {
@@ -316,6 +340,32 @@ fun AppsScreen(
         onDismiss = { keysOpen = false },
     )
 }
+
+/** Clears the search: a word, not an icon, 48 dp tall. */
+@Composable
+private fun ClearButton(onClear: () -> Unit) {
+    val c = Q.colors
+    Box(
+        Modifier.height(48.dp).padding(horizontal = 4.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button; contentDescription = "Clear search" }
+            .pressable(onClick = onClear),
+        contentAlignment = Alignment.Center,
+    ) { BasicText("Clear", style = QType.secondary().copy(color = c.ink)) }
+}
+
+/** Underwater: 65 % black at the list's edge, easing to 20 % at the rail's (contrast over the painting). */
+private val ListScrim = Brush.horizontalGradient(
+    0f to Color.Black.copy(alpha = 0.65f),
+    0.55f to Color.Black.copy(alpha = 0.6f),
+    1f to Color.Black.copy(alpha = 0.2f),
+)
+
+/**
+ * Was a 24 dp masked fade at the list's foot; it needed an offscreen layer of the whole list on every
+ * frame (under the water's full-screen shader), which cost frames when swiping between pages. Off.
+ */
+@Suppress("NOTHING_TO_INLINE")
+private inline fun Modifier.bottomFade(): Modifier = this
 
 // ---------------------------------------------------------------- Quiet Underwater: search on glass
 
@@ -401,7 +451,7 @@ private fun GlassSearchBar(
                     QIconView(QIcon.Search, c.muted, size = 20.dp)
                     Spacer(Modifier.width(12.dp))
                     Box(Modifier.weight(1f)) {
-                        if (query.isEmpty()) BasicText("Search", style = style.copy(color = c.muted), maxLines = 1)
+                        if (query.isEmpty()) BasicText("Search", style = style.copy(color = c.ink.copy(alpha = 0.8f)), maxLines = 1)
                         if (glassKeys) GlassKeysField(query, keysOpen, style.copy(color = c.ink), c.ink)
                         else BasicTextField(
                             value = query, onValueChange = onQuery, singleLine = true,
@@ -427,6 +477,7 @@ private fun GlassSearchBar(
                 }
             }
         }
+        if (query.isNotEmpty()) ClearButton { host.feel(Feel.Clink); onQuery("") }
         Spacer(Modifier.width(4.dp))
         Box(Modifier.size(44.dp).pressable(onClick = onSettings), contentAlignment = Alignment.CenterEnd) {
             QIconView(QIcon.Settings, c.muted, size = 20.dp)

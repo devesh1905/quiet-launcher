@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,8 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,16 +52,32 @@ internal fun formatDuration(ms: Long): String {
     }
 }
 
+/** "2½", "3", "4½": a ratio rounded to the nearest half, in words people say. */
+private fun halves(r: Double): String {
+    val h = (r * 2).roundToInt()
+    val whole = h / 2
+    return if (h % 2 == 0) "$whole" else if (whole == 0) "½" else "$whole½"
+}
+
+/**
+ * This week against last week in plain words, e.g. "This week you averaged 5h 47m a day,
+ * about 2½ times last week." Small changes say "about the same"; moderate ones say how much
+ * more or less a day; big ones say how many times.
+ */
 internal fun weekSentence(week: WeekUsage?): String? {
     if (week == null) return null
-    val last = week.lastWeekTotalMs
-    val now = week.thisWeekTotalMs
-    if (last <= 0L) return "Not enough history yet to compare with last week."
-    val pct = (abs(now - last).toDouble() / last * 100).roundToInt()
+    val perDay = week.thisWeekTotalMs / 7
+    val lastPerDay = week.lastWeekTotalMs / 7
+    val avg = "This week you averaged ${formatDuration(perDay)} a day"
+    if (lastPerDay < MIN) return "$avg. Not enough history yet to compare with last week."
+    val r = perDay.toDouble() / lastPerDay
+    val diff = formatDuration(abs(perDay - lastPerDay))
     return when {
-        pct < 3 -> "About the same as last week."
-        now < last -> "You used your phone $pct% less than last week."
-        else -> "You used your phone $pct% more than last week."
+        r >= 1.75 -> "$avg, about ${halves(r)} times last week."
+        r > 1.1 -> "$avg, $diff more than last week."
+        r >= 0.9 -> "$avg, about the same as last week."
+        r in 0.4..0.6 -> "$avg, about half of last week."
+        else -> "$avg, $diff less than last week."
     }
 }
 
@@ -171,16 +190,19 @@ private fun Content(today: UsageToday, week: WeekUsage?) {
         )
     }
     if (today.budgetMs > 0 && today.totalMs > today.budgetMs) {
-        T("${formatDuration(today.totalMs - today.budgetMs)} over what you set.", QType.secondary(), c.muted, Modifier.padding(top = 8.dp))
+        T(
+            "${formatDuration(today.totalMs - today.budgetMs)} over your ${formatDuration(today.budgetMs)} today",
+            QType.secondary(), c.muted, Modifier.padding(top = 8.dp),
+        )
     }
 
     if (week != null) {
-        Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            T("7-day average ${formatDuration(week.thisWeekTotalMs / 7)}", QType.secondary(), c.muted)
-            T("Last week ${formatDuration(week.lastWeekTotalMs / 7)} a day", QType.secondary(), c.muted)
+        // The 7-day average is already in the sentence above; only last week's figure is new here.
+        if (week.lastWeekTotalMs >= MIN) {
+            T("Last week ${formatDuration(week.lastWeekTotalMs / 7)} a day", QType.secondary(), c.muted, Modifier.padding(top = 20.dp))
         }
         Spacer(Modifier.height(20.dp))
-        WeekChart(week)
+        WeekChart(week, today.budgetMs)
     }
 
     SectionHeader("Today by app")
@@ -225,32 +247,67 @@ private fun HairBar(fraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Seven days as thin rounded bars, the daily budget as a faint dashed hairline, today dimmer
+ * and labelled "so far" because it is not over yet. Tap a day to read its exact total.
+ */
 @Composable
-private fun WeekChart(week: WeekUsage) {
+private fun WeekChart(week: WeekUsage, budgetMs: Long) {
     val c = Q.colors
     val days = week.days
-    val max = (days.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    val n = days.size.coerceAtLeast(1)
+    val todayIndex = days.size - 1
+    val max = maxOf(days.maxOrNull() ?: 0L, budgetMs, 1L)
+    var selected by remember(week) { mutableStateOf<Int?>(null) }
     val desc = days.indices.joinToString(", ") { "${week.dayLabels.getOrElse(it) { "" }} ${formatDuration(days[it])}" }
     Column(Modifier.fillMaxWidth().semantics { contentDescription = "Last 7 days. $desc" }) {
-        Canvas(Modifier.fillMaxWidth().height(96.dp)) {
-            val n = days.size.coerceAtLeast(1)
+        // One reserved line: the tapped day's total, or how to read the chart.
+        val sel = selected
+        T(
+            when {
+                sel == null -> if (budgetMs > 0) "Dashed line: your ${formatDuration(budgetMs)} a day. Tap a day for its total." else "Tap a day for its total."
+                sel == todayIndex -> "Today so far: ${formatDuration(days[sel])}"
+                else -> "${week.dayLabels.getOrElse(sel) { "" }}: ${formatDuration(days[sel])}"
+            },
+            QType.secondary(14.sp), if (sel == null) c.muted else c.ink, Modifier.padding(bottom = 10.dp),
+        )
+        Canvas(
+            Modifier.fillMaxWidth().height(96.dp).pointerInput(n) {
+                detectTapGestures { p ->
+                    val i = (p.x / (size.width.toFloat() / n)).toInt().coerceIn(0, n - 1)
+                    selected = if (selected == i) null else i
+                }
+            },
+        ) {
             val col = size.width / n
-            val barW = 3.dp.toPx()
+            val barW = 4.dp.toPx()
             drawLine(c.line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
+            if (budgetMs > 0) {
+                val y = size.height - size.height * budgetMs / max
+                drawLine(
+                    c.muted.copy(alpha = 0.5f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
+                )
+            }
             days.forEachIndexed { i, v ->
-                val h = (size.height * v / max).coerceAtLeast(1.dp.toPx())
+                // Round caps reach past the line ends by half the width: keep them inside the bar height.
+                val h = (size.height * v / max).coerceAtLeast(barW)
                 val x = col * i + col / 2
-                val color = if (i == n - 1) c.ink else c.edge
-                drawLine(color, Offset(x, size.height), Offset(x, size.height - h), barW, StrokeCap.Butt)
+                val base = if (i == selected) c.ink else c.muted
+                val color = if (i == todayIndex && i != selected) base.copy(alpha = 0.5f) else base
+                drawLine(color, Offset(x, size.height - barW / 2), Offset(x, size.height - h + barW / 2), barW, StrokeCap.Round)
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             days.indices.forEach { i ->
-                T(
-                    week.dayLabels.getOrElse(i) { "" }, QType.small(),
-                    if (i == days.size - 1) c.ink else c.muted,
-                    Modifier.weight(1f), TextAlign.Center,
-                )
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    T(
+                        week.dayLabels.getOrElse(i) { "" }, QType.small(),
+                        if (i == selected) c.ink else c.muted,
+                        align = TextAlign.Center,
+                    )
+                    if (i == todayIndex) T("so far", QType.small(11.sp), c.muted, align = TextAlign.Center)
+                }
             }
         }
     }

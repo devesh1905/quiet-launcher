@@ -35,6 +35,9 @@ import androidx.compose.ui.layout.boundsInRoot
 import app.quiet.launcher.designsystem.shader.AmbientField
 import app.quiet.launcher.feature.lock.charge.chargeClock
 import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,8 +128,36 @@ fun LockClock(ctx: LockContext, modifier: Modifier = Modifier, scale: Float = 1f
             Format.longDate(ctx.minute),
             style = QType.body(16.sp).copy(color = ink.copy(alpha = 0.86f)),
         )
+        HeldLine(ink)
         ChargeLine(ctx, ink)
     }
+}
+
+/**
+ * "3 held" under the date while the notification filter is on and keeps any (nothing when 0), a
+ * step quieter than the date.
+ */
+@Composable
+fun HeldLine(ink: Color, modifier: Modifier = Modifier) {
+    val n = rememberHeldCount()
+    if (n <= 0) return
+    BasicText(
+        "$n held",
+        style = QType.body(14.sp).copy(color = ink.copy(alpha = 0.6f), fontFeatureSettings = "lnum, tnum"),
+        modifier = modifier.padding(top = 4.dp),
+        maxLines = 1,
+    )
+}
+
+/** How many notifications the filter is holding (0 while the filter is off). */
+@Composable
+private fun rememberHeldCount(): Int {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val flow = remember {
+        val f = app.quiet.launcher.feature.notifications.NotificationFilter.get(context)
+        kotlinx.coroutines.flow.combine(f.settings, f.heldCount) { st, n -> if (st.enabled) n else 0 }
+    }
+    return flow.collectAsStateWithLifecycle(0).value
 }
 
 @Composable
@@ -211,6 +242,7 @@ fun MasterpieceScene(ctx: LockContext, modifier: Modifier = Modifier, onArtLongP
                                 val b = coords.boundsInRoot(); val rb = r.boundsInRoot()
                                 frameRect = androidx.compose.ui.geometry.Rect(b.left - rb.left, b.top - rb.top, b.right - rb.left, b.bottom - rb.top)
                             }
+                            .then(if (art != null) Modifier.semantics { contentDescription = "Painting: ${art.title} by ${art.artist}" } else Modifier)
                             .frameLightSweep(ctx.animate, art?.id, sheen)
                             .then(if (onArtLongPress != null) Modifier.pointerInput(Unit) {
                                 awaitEachGesture {
@@ -393,6 +425,7 @@ fun TypesetScene(ctx: LockContext, modifier: Modifier = Modifier) {
             BasicText(min, style = poster.copy(drawStyle = Stroke(width = 1.2f * 2.75f)), maxLines = 1)
             Spacer(Modifier.height(16.dp))
             BasicText(Format.longDate(ctx.minute), style = QType.body(18.sp).copy(color = c.ink))
+            if (!ctx.wallpaper) HeldLine(c.ink)
             ChargeLine(ctx, c.ink, alignment = Alignment.Start)
             if (ctx.oneThing.isNotBlank()) {
                 Spacer(Modifier.height(28.dp))

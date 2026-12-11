@@ -43,6 +43,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlin.math.abs
 import kotlin.math.min
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 
 /**
  * The A–Z scroller, after the reference app's rail-plus-bubble, made more physical:
@@ -52,7 +62,10 @@ import kotlin.math.min
  *  - a haptic tick per letter; the list jumps while dragging and glides on a tap;
  *  - at rest, the section you are in stays lit.
  *
- * Lay it out over the right edge of the list (it only takes touches on its 44 dp rail).
+ * Lay it out over the right edge of the list (it only takes touches on its rail: the letters sit in a
+ * 44 dp column, the touch column under them is [HIT_W] wide). A tap selects its letter, a drag scrubs.
+ * TalkBack: the rail is one adjustable control (swipe up/down steps a letter) with a "Jump to X"
+ * action per letter.
  *
  * Quiet Underwater ([LocalWater] set): the letters sit on a thin glass rod, and a glass bead (a
  * magnifying lens) rides the wave's crest under the finger, refracting the letters it passes. It
@@ -97,7 +110,9 @@ fun AlphabetScroller(
                     .padding(end = 13.dp)
                     .width(18.dp)
                     .height(railDp + 12.dp)
-                    .rigidGlass(water, rodId, alpha = { glassAlpha() }),
+                    .rigidGlass(water, rodId, alpha = { glassAlpha() })
+                    // Smoke inside the rod, so the letters read over any part of the painting.
+                    .drawBehind { water.tick; drawRoundRect(Smoke.copy(alpha = Smoke.alpha * glassAlpha()), cornerRadius = CornerRadius(size.width / 2f)) },
             )
         }
         // Bubble: 64 dp circle, raised fill, control edge, the letter in Fraunces.
@@ -149,6 +164,57 @@ fun AlphabetScroller(
                 .align(Alignment.CenterEnd)
                 .width(44.dp)
                 .onGloballyPositioned { railTop = it.positionInParent().y; railHeight = it.size.height.toFloat().coerceAtLeast(1f); glass?.railK = it }
+                .clearAndSetSemantics { },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val n = letters.size
+            // Underwater the letters sit over the painting: muted would fall under 4.5:1 there.
+            val restInk = if (water != null) c.ink.copy(alpha = 0.8f) else c.muted
+            letters.forEachIndexed { i, l ->
+                // Gaussian influence from the finger, scaled by presence so it eases in and out.
+                val y = touchY
+                val itemH = railHeight / n
+                val d = if (y == null) 99f else (y - (i + 0.5f) * itemH) / itemH
+                val influence = exp(-(d * d) / (2f * 2.2f * 2.2f)) * presence.value
+                val isCurrent = l == (active ?: current)
+                BasicText(
+                    l.toString(),
+                    style = QType.small(11.sp).copy(
+                        color = lerp(if (isCurrent) c.ink else restInk, c.ink, influence.coerceIn(0f, 1f)),
+                    ),
+                    modifier = Modifier
+                        .padding(vertical = 1.5.dp)
+                        .graphicsLayer {
+                            // Underwater the bead's lens adds its own magnification on top.
+                            val s = 1f + influence * (if (water != null) 0.7f else 1.0f)
+                            scaleX = s; scaleY = s
+                            translationX = -influence * 26.dp.toPx()
+                            transformOrigin = TransformOrigin(1f, 0.5f)
+                        },
+                )
+            }
+        }
+
+        // The touch column: wider than the letters (>= 48 dp), right over them, the same height.
+        val railDpH = with(LocalDensity.current) { railHeight.toDp() }
+        val shown = active ?: current
+        val at = letters.indexOf(shown).coerceAtLeast(0)
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .width(HIT_W)
+                .height(railDpH)
+                .clearAndSetSemantics {
+                    contentDescription = "Alphabet, jump to a letter"
+                    stateDescription = shown?.toString() ?: ""
+                    progressBarRangeInfo = ProgressBarRangeInfo(at.toFloat(), 0f..letters.lastIndex.coerceAtLeast(1).toFloat(), steps = (letters.size - 2).coerceAtLeast(0))
+                    setProgress { v ->
+                        val i = v.roundToInt().coerceIn(0, letters.lastIndex)
+                        if (letters.isNotEmpty()) onTap(letters[i])
+                        letters.isNotEmpty()
+                    }
+                    customActions = letters.map { l -> CustomAccessibilityAction("Jump to $l") { onTap(l); true } }
+                }
                 .pointerInput(letters, glass) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -189,33 +255,7 @@ fun AlphabetScroller(
                         scope.launch { presence.animateTo(0f, if (reduced) spring(1f, 10_000f) else spring(0.9f, 500f)) }
                     }
                 },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            val n = letters.size
-            letters.forEachIndexed { i, l ->
-                // Gaussian influence from the finger, scaled by presence so it eases in and out.
-                val y = touchY
-                val itemH = railHeight / n
-                val d = if (y == null) 99f else (y - (i + 0.5f) * itemH) / itemH
-                val influence = exp(-(d * d) / (2f * 2.2f * 2.2f)) * presence.value
-                val isCurrent = l == (active ?: current)
-                BasicText(
-                    l.toString(),
-                    style = QType.small(11.sp).copy(
-                        color = lerp(if (isCurrent) c.ink else c.muted, c.ink, influence.coerceIn(0f, 1f)),
-                    ),
-                    modifier = Modifier
-                        .padding(vertical = 1.5.dp)
-                        .graphicsLayer {
-                            // Underwater the bead's lens adds its own magnification on top.
-                            val s = 1f + influence * (if (water != null) 0.7f else 1.0f)
-                            scaleX = s; scaleY = s
-                            translationX = -influence * 26.dp.toPx()
-                            transformOrigin = TransformOrigin(1f, 0.5f)
-                        },
-                )
-            }
-        }
+        )
     }
 }
 
@@ -229,6 +269,8 @@ private val BeadGlass = GlassStyle(corner = 999.dp, bevel = 13.dp, lens = 0.88f,
 private val OrbGlass = GlassStyle(corner = 999.dp, bevel = 18.dp, lens = 0.16f, stiffness = 760f, damping = 0.6f)
 private val Smoke = androidx.compose.ui.graphics.Color(0x8C0B0B0A)
 private val BUBBLE_GAP = 92.dp
+/** The rail's touch column: past the 48 dp minimum target; it shares the letters' right edge. */
+private val HIT_W = 52.dp
 private val BEAD_R = 21.dp
 
 @Composable

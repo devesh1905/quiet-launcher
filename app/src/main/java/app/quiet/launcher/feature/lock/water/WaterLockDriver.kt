@@ -172,8 +172,10 @@ internal class WaterLockDriver(val host: WaterHost) {
 
     fun sensor(cx: Float, cy: Float, r: Float) {
         fpCx = cx; fpCy = cy; fpR = r
+        // A clear, neutral ring of glass: a narrow dome at the rim and a flat middle with a weak lens,
+        // so it bends the painting only a little (a full-dome strong lens read as a muddy coloured orb).
         if (fpId < 0) fpId = host.obtainGlass(
-            GlassStyle(corner = 999.dp, bevel = (r / host.dp).dp, lens = 0.9f, stiffness = 520f, damping = 0.5f),
+            GlassStyle(corner = 999.dp, bevel = minOf(r / host.dp, 6f).dp, lens = 0.18f, stiffness = 520f, damping = 0.5f),
         )
         placeFp()
     }

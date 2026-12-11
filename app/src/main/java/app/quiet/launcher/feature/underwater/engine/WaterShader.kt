@@ -53,10 +53,16 @@ uniform float3 uAc;
 uniform float3 uMd;
 uniform float3 uLt;
 uniform float3 uSheen;
+uniform float uMen;
+uniform float uDisp;
+uniform float uSpk;
 float hash21(float2 p){ p=fract(p*float2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
 float lum(float3 c){ return dot(c,float3(.299,.587,.114)); }
 half4 src(float2 p){ return content.eval(clamp(p,float2(.5),uRes-.5)); }
-float3 src3(float2 p,float2 o){ return float3(src(p+o).r, src(p+o*1.07).g, src(p+o*1.15).b); }
+float3 src3(float2 p,float2 o){
+  if(uDisp<.5) return src(p+o).rgb;
+  return float3(src(p+o).r, src(p+o*1.07).g, src(p+o*1.15).b);
+}
 float surfY(float x){
   float u=clamp(x/uRes.x,0.,1.)*(uSurfN-1.)+.5;
   return uWater-(uSurf.eval(float2(u,.5)).r-.5)*uSurfAmp;
@@ -135,7 +141,7 @@ float ambCaus(float2 p,float t){
   float b=sin(q.y*1.9-t*.37+sin(q.x*1.1+t*.27)*1.7);
   float c=sin((q.x-q.y)*1.2+t*.33+a*.9);
   float v=(a+b+c)*.34;
-  return exp(-v*v*22.);
+  return exp(-v*v*12.);
 }
 // Depth absorption tinted by the painting; bright pixels (type) keep most of their colour.
 float3 absorb(float3 w,float d,float amt){
@@ -219,28 +225,39 @@ half4 main(float2 xyIn){
     // Floating glass bends the water around its rim (the meniscus climbing the glass).
     if(gd>0. && gd<30.*dp) off+=gn*exp(-gd/(7.*dp))*6.*dp*gB.z;
     float3 w=src3(xy+lo,off);
-    // What is above the surface, mirrored and shimmering just under it (the clock reads through).
+    // What is above the surface, mirrored and shimmering just under it: only its soft colour. Four
+    // taps ~10 dp apart are averaged (a blurred, low-detail mirror), and where they disagree a lot
+    // (type, thin bright strokes) or the colour is bright, nothing is mirrored: no upside-down words.
     float my=sy-max(d,0.)-3.*dp+off.y*1.5;
-    if(my>1. && d<140.*dp){
-      float3 rc=src(float2(xy.x+off.x*1.4+lo.x,my-lo.y)).rgb;
-      // Type (near-white, unsaturated) is not mirrored: only the painting and the wall are.
+    if(my>1. && d<96.*dp){
+      float2 rp=float2(xy.x+off.x*1.4+lo.x,my-lo.y);
+      float R=5.*dp;
+      // Two diagonal taps (was four: the extra GPU cost showed as dropped frames on page swipes).
+      float3 r0=src(rp+float2(-R,-R)).rgb; float3 r1=src(rp+float2(R,R)).rgb;
+      float3 rc=(r0+r1)*.5;
+      float con=abs(lum(r0)-lum(r1));
+      float soft=1.-smoothstep(.05,.2,con);
       float mx=max(rc.r,max(rc.g,rc.b)); float mn=min(rc.r,min(rc.g,rc.b));
-      float type=smoothstep(.62,.8,mn)*(1.-smoothstep(.1,.25,mx-mn));
-      float rf=exp(-max(d,0.)/(30.*dp))*.2*(1.-type);
+      float type=smoothstep(.5,.75,mn)*(1.-smoothstep(.1,.25,mx-mn));
+      float bright=1.-smoothstep(.5,.8,lum(rc))*.8;
+      float rf=exp(-max(d,0.)/(30.*dp))*.2*(1.-type)*soft*bright;
       w=mix(w,rc,rf);
     }
     w=absorb(w,d,1.);
     float c=max(-g.z*uCaus,0.); c=c*c/(1.+c*.6);
-    w+=mix(uSheen,uLt,.4)*c*(.42*near+.04);
-    if(uAmb>0. && d>2.*dp){ w+=mix(uSheen,uLt,.5)*ambCaus(xy/dp,uTime)*uAmb*.085*smoothstep(2.*dp,34.*dp,d)*exp(-d/(380.*dp)); }
+    // On Home (uSpk 0) caustics stay near the surface: deep down they read as dust specks.
+    w+=mix(uSheen,uLt,.4)*c*mix(.42*exp(-max(d,0.)/(48.*dp)),.42*near+.04,uSpk);
+    if(uAmb>0. && d>2.*dp){ w+=mix(uSheen,uLt,.5)*ambCaus(xy/dp,uTime)*uAmb*.05*mix(exp(-max(d,0.)/(48.*dp)),1.,uSpk)*smoothstep(2.*dp,34.*dp,d)*exp(-d/(380.*dp)); }
     float3 n=normalize(float3(-g.xy*2.4,1.));
-    w+=uSheen*pow(max(dot(n,H),0.),300.)*1.3*(.25+.75*near);
+    // Glints: on Home (uSpk 0) only in a thin band under the surface, never as specks deep down.
+    float gk=mix(exp(-max(d,0.)/(14.*dp)),.25+.75*near,uSpk);
+    w+=uSheen*pow(max(dot(n,H),0.),300.)*1.3*gk;
     if(d<130.*dp) w+=uLt*.07*exp(-max(d,0.)/(22.*dp));
     float a=smoothstep(-1.,1.,d);
     col=mix(col,w,a);
     if(d<9.*dp){
       float men=exp(-d*d/(2.*1.15*dp*1.15*dp));
-      col+=uSheen*men*.75+uSheen*.09*exp(-abs(d)/(6.*dp))*(1.-a);
+      col+=uSheen*men*.75*uMen+uSheen*.09*exp(-abs(d)/(6.*dp))*(1.-a)*step(.99,uMen);
     }
   }
   col+=uSheen*rl*.07;
@@ -263,8 +280,8 @@ half4 main(float2 xyIn){
     float2 off=-n.xy*(7.+lens*18.)*dp*(.35+.65*hgt)*edgeK-(xy-gA.xy)*lens*.42*hgt+ro*.3;
     float fr=gC.x;
     // Fully frosted, the blur replaces it: one tap instead of three dispersed ones.
-    float disp=1.;
-    float3 bc=fr*1.2<1. ? float3(src(xy+off).r, src(xy+off*(1.+.08*disp)).g, src(xy+off*(1.+.17*disp)).b) : src(xy+off).rgb;
+    float disp=uDisp;
+    float3 bc=(fr*1.2<1. && uDisp>.5) ? float3(src(xy+off).r, src(xy+off*(1.+.08*disp)).g, src(xy+off*(1.+.17*disp)).b) : src(xy+off).rgb;
     if(fr>0.){
       float3 acc=bc; float rr=16.*dp*fr; float a0=hash21(xy)*6.283;
       for(int k=0;k<6;k++){ float an=a0+float(k)*1.047; float rk=rr*(.55+.45*fract(float(k)*.618+hash21(xy+3.))); acc+=src(xy+off+float2(cos(an),sin(an))*rk).rgb; }

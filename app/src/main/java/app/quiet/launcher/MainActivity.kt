@@ -106,6 +106,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Just became the home app in a process that started under another launcher: start the background work.
+        (application as QuietApp).startDeviceWork()
         app.quiet.launcher.core.data.DemoMode.applySystemBars(this)
         (container.nowPlaying as? NowPlayingRepositoryImpl)?.recheck()
         // Permission changes (usage access) and fresh numbers show the moment Home is back.
@@ -227,7 +229,7 @@ private fun LauncherRoot(homeSignal: Int, openNotifications: Int) {
             app.quiet.launcher.feature.underwater.engine.WaterEngine(
                 // Home's water sits at a fixed level so the dock never moves; the lock screen follows the battery.
                 water, 0.55f, battery.charging, swatches, app.quiet.launcher.designsystem.Q.reducedMotion,
-                visible = true, // overlays are frosted glass and the player floats on the water: it runs on under them
+                visible = overlay == Overlay.None, // under Settings and other panes the water holds one settled frame
                 on = settings.homeWater,
             )
             // Home hangs the painting framed on a gallery wall; away from Home it opens out to full bleed.

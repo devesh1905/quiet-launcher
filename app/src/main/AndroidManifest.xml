@@ -17,7 +17,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Ebb (screenshots that leave): reading them on Android 11-12, and moving them out of the gallery without a prompt each time. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
@@ -163,6 +167,13 @@
 
         <!-- Day receipt: the evening notification and the receipt itself. -->
         <receiver android:name=".feature.receipt.ReceiptAlarmReceiver" android:exported="false" />
+        <receiver android:name=".feature.volume.SoundTimerReceiver" android:exported="false" />
+        <!-- Ebb: the alarm when a screenshot's time comes, and the one system delete prompt. -->
+        <receiver android:name=".feature.ebb.EbbAlarmReceiver" android:exported="false" />
+        <activity android:name=".feature.ebb.EbbDeleteActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity="${applicationId}.ebb" android:excludeFromRecents="true"
+            android:noHistory="false" android:launchMode="singleTask" />
         <activity android:name=".feature.receipt.ReceiptActivity" android:exported="false"
             android:theme="@style/Theme.Quiet" android:launchMode="singleTask"
             android:taskAffinity="${applicationId}.receipt" android:excludeFromRecents="true"

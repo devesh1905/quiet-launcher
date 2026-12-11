@@ -15,6 +15,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.quiet.launcher.designsystem.Feel
 import app.quiet.launcher.designsystem.Haptics
+import app.quiet.launcher.feature.underwater.FRAME_W
+import app.quiet.launcher.feature.underwater.GalleryHang
+import app.quiet.launcher.feature.underwater.HANG_LEAN
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.abs
 import kotlin.math.max
@@ -81,6 +84,18 @@ class WaterHost internal constructor() {
     internal var h = 0f
     internal var dp = 1f
     internal var still = false
+    /**
+     * Motion itself is off (reduced motion, battery saver, low battery): [still] and also no tilt lean.
+     * [still] alone may also mean Home is simply not in front (the water is paused, not calmed).
+     */
+    internal var calm = false
+    /**
+     * Home's gallery (wired by the top layer of the launcher's tree; null on the lock screen). The
+     * waterline keeps clear of its frame, and [WaterEngine] pauses the water while Home is off screen.
+     */
+    internal var gallery by mutableStateOf<GalleryHang?>(null)
+    /** A page transition is under way (Home partly on screen): the shader skips its colour dispersion. */
+    internal var transit = false
     /** Water switched off in Settings: nothing is drawn by the shader and nothing simulates (glass sits still). */
     var off by mutableStateOf(false)
     internal var running = false
@@ -139,6 +154,8 @@ class WaterHost internal constructor() {
     // ---- palette (sRGB 0..1)
     internal val pDk = FloatArray(3); internal val pAc = FloatArray(3); internal val pMd = FloatArray(3)
     internal val pLt = FloatArray(3); internal val pSheen = FloatArray(3)
+    /** Brightness of the meniscus line: 1 normally; the lock screen dims it (no glow) when not charging. */
+    var menScale = 1f
 
     // ---- glass anchors (layout-linked bodies)
     internal val anchors = arrayOfNulls<LayoutCoordinates>(WaterSim.MAX_GLASS)
@@ -242,11 +259,19 @@ class WaterHost internal constructor() {
 
     /** Until when (uptime ms) the ambient life runs. */
     private var ambUntil = 0L
+    /** The last [liven] (uptime ms): a pickup soon after the previous one gets no ambient life. */
+    private var lastLiven = Long.MIN_VALUE / 2
 
-    /** Let the water live for a few seconds (Home appeared, an unlock, a touch). */
+    /**
+     * Let the water live for a moment (Home appeared, an unlock). Skipped when the previous one was
+     * under [AMBIENT_REPEAT_MS] ago: frequent pickups find the water already still.
+     */
     fun liven() {
         if (!ambient) return
-        ambUntil = SystemClock.uptimeMillis() + AMBIENT_MS
+        val now = SystemClock.uptimeMillis()
+        val recent = now - lastLiven < AMBIENT_REPEAT_MS
+        lastLiven = now
+        if (!recent) ambUntil = now + AMBIENT_MS
         wakeQuiet()
     }
 
@@ -458,7 +483,10 @@ class WaterHost internal constructor() {
         w = r.size.width.toFloat(); h = r.size.height.toFloat()
         if (w <= 0f) return
         sim.resize(w, h, dp)
-        sim.targetY = if (homeLine.isNaN()) levelToY(level) else homeLine
+        val gal = gallery
+        val front = gal?.front?.invoke() ?: 0f
+        transit = gal != null && front > 0.002f && front < 0.998f
+        sim.targetY = clearOfFrame(if (homeLine.isNaN()) levelToY(level) else homeLine, gal)
         val ry = sim.targetY
         if (abs(ry - restLine) > 0.5f) restLine = ry
         val g = sim.glass
@@ -473,6 +501,34 @@ class WaterHost internal constructor() {
             g.tAlpha[i] = (alphaOf[i]?.invoke() ?: 1f).coerceIn(0f, 1f)
             if (g.rigid[i]) g.place(i)
         }
+    }
+
+    // The painting's frame band (world px, lean and moulding included) last seen on Home; kept while
+    // Home is not laid out, so leaving Home never moves the line.
+    private var bandTop = Float.NaN
+    private var bandBottom = Float.NaN
+
+    /**
+     * Home only: a resting line [y] that would cross the framed painting snaps just below the frame
+     * (or just above it, if that is nearer), so the frame hangs fully dry or fully under water and the
+     * bright meniscus never cuts through the art.
+     */
+    private fun clearOfFrame(y: Float, gal: GalleryHang?): Float {
+        if (gal == null) return y
+        val art = gal.art
+        // Only learn the frame while Home sits still in front: mid-swipe the painting opens out to
+        // full bleed, and following it moved the waterline on every swipe frame (visible jank).
+        if (!art.isEmpty && gal.front() >= 0.998f) {
+            // The moulding, and the most the painting leans (13 dp of tilt shift x HANG_LEAN).
+            val pad = FRAME_W.value * dp + 13f * dp * HANG_LEAN
+            bandTop = art.top - pad; bandBottom = art.bottom + pad
+        }
+        if (bandTop.isNaN() || y <= bandTop - CLEAR_GAP * dp || y >= bandBottom + CLEAR_GAP * dp) return y
+        // Below: just under the moulding (the lean may bring it a little nearer), above the museum label.
+        val below = bandBottom + BELOW_GAP * dp
+        val above = bandTop - CLEAR_GAP * dp
+        val down = below - y; val up = y - above
+        return if (up < down && above > 24f * dp) above else below
     }
 
     internal fun energy(): Float = sim.energy() + sim.glass.energy(dp) + parallaxEnergy()
@@ -519,6 +575,7 @@ class WaterHost internal constructor() {
     /** Display rate: a finger, a burst, drops or rings, real motion, or anything else changed just now. */
     internal fun fullRate(now: Long): Boolean =
         fingers > 0 || now < fullUntil || now - lastWake < WAKE_FULL_MS || sim.dropsAlive > 0 || sim.ringsAlive > 0 ||
+            sim.glass.energy(dp) > GLASS_MOVING || // bubbles rising and bumping: always full rate, never ~30 fps
             sim.energy() + sim.glass.energy(dp) + leanRateEnergy() > FULL_ENERGY
 
     /**
@@ -589,9 +646,13 @@ class WaterHost internal constructor() {
         }
         val g = sim.glass
         for (e in 0 until g.evCount) {
+            // Glass fusing or parting on its own (a spring settling, a bubble drifting home) is felt
+            // only while a finger is on the screen or holds one of the two: passive motion is silent.
+            val a = g.evA[e]; val b = g.evB[e]
+            val touched = fingers > 0 || (a in 0 until g.n && g.held[a]) || (b in 0 until g.n && g.held[b])
             when (g.evType[e]) {
-                GlassBodies.EV_MERGE -> feel(Feel.Plunk)
-                GlassBodies.EV_SPLIT -> feel(Feel.Pop)
+                GlassBodies.EV_MERGE -> if (touched) feel(Feel.Plunk)
+                GlassBodies.EV_SPLIT -> if (touched) feel(Feel.Pop)
                 GlassBodies.EV_CROSS -> feel(Feel.Rise)
             }
             for (l in listeners) l(g.evType[e], g.evA[e], g.evB[e])
@@ -605,12 +666,19 @@ class WaterHost internal constructor() {
         if (w <= 0f) { staticDirty = true; return }
         sim.settle()
         settleGlass()
+        // Motion off: the painting does not lean with the tilt either (it sits centred).
+        if (calm && (parX != 0f || parY != 0f || vParX != 0f || vParY != 0f)) {
+            parX = 0f; parY = 0f; vParX = 0f; vParY = 0f; tParX = 0f; tParY = 0f
+            pubParX = 0f; pubParY = 0f; parTick++
+        }
         // Drops that were falling land at once.
         for (i in 0 until WaterSim.MAX_DROPS) { val cb = dropCb[i]; dropCb[i] = null; cb?.invoke(sim.dropX[i], waterY(sim.dropX[i])) }
         tick++
     }
 
     internal fun takeStaticDirty(): Boolean { val d = staticDirty; staticDirty = false; return d }
+    /** The next static loop pass draws one settled frame (entering still or paused). */
+    internal fun markStaticDirty() { staticDirty = true }
 
     internal fun releaseFingers() { fingers = 0 }
 
@@ -621,13 +689,21 @@ class WaterHost internal constructor() {
         const val BOTTOM = 0.93f
         private const val REST_ENERGY = 1.2f
         private const val FULL_ENERGY = 10f
+        /** Any glass body still travelling (a bubble drifting up, keys settling) keeps 120 Hz. */
+        private const val GLASS_MOVING = 0.5f // above an idle bob, below any body more than ~1.5 dp from home
         /** Tilt play (gx/gy, ~0.7 deg) and pitch play (m/s^2 of gy, ~1 deg held upright): above hand tremor. */
         private const val TILT_PLAY = 0.012f
         private const val GY_PLAY = 0.12f
         /** The idle shimmer after the last stir (at 30 fps), then the loop holds. */
         private const val SHIMMER_MS = 3000L
         /** How long the ambient life runs after Home appears, an unlock or the last touch (then it eases still). */
-        private const val AMBIENT_MS = 7000L
+        private const val AMBIENT_MS = 2000L
+        /** No ambient life when the previous [liven] (Home shown, an unlock) was this recent. */
+        private const val AMBIENT_REPEAT_MS = 120_000L
+        /** How far (dp) the resting line keeps from the painting's frame band on Home. */
+        private const val CLEAR_GAP = 6f
+        /** On device the line still met the frame's lower edge at the old gap; this clears it, above the label. */
+        private const val BELOW_GAP = 5f
         /** After a [wake] (a page scroll, a glass target moving) the water keeps the display rate this long. */
         private const val WAKE_FULL_MS = 160L
     }

@@ -4,8 +4,11 @@ package app.quiet.launcher.feature.focus.engine
 object Friction {
     const val FLAT_SECONDS = 15
     const val EXTENSION_SECONDS = 15
-    const val COOLDOWN_SECONDS = 60
+    const val COOLDOWN_SECONDS = 30
     const val LATE_NIGHT_SECONDS = 20
+
+    /** No launch pause is ever longer than this, whatever the reason. */
+    const val MAX_PAUSE_SECONDS = 30
 
     /** 5 s for the first open today, 10 s for the second, 20 s from the third on. */
     fun progressive(opensBefore: Int): Int = when {

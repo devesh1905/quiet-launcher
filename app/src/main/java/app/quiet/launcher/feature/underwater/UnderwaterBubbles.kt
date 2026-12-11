@@ -1,6 +1,7 @@
 package app.quiet.launcher.feature.underwater
 
 import android.content.Context
+import app.quiet.launcher.feature.gesture.GestureClaim
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -37,6 +38,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -187,7 +193,9 @@ internal fun BubbleLayer(dock: DockState, active: Boolean, reduced: Boolean, mod
     fun aim(b: Bubble, x: Float, y: Float) {
         val id = b.id
         if (id < 0) return
-        val q = b.squash; val p = 1f + b.pulse + b.swell * 0.08f
+        // Motion off (reduced motion, battery saver): no squash, swell or merge pulse, just the bubble.
+        val calm = reducedNow || host.calm
+        val q = if (calm) 0f else b.squash; val p = if (calm) 1f else 1f + b.pulse + b.swell * 0.08f
         val rb = if (b.rad > 0f) b.rad else r
         val hw = rb * p * (if (b.squashY) 1f + q else 1f - q)
         val hh = rb * p * (if (b.squashY) 1f - q else 1f + q)
@@ -623,6 +631,7 @@ internal fun BubbleLayer(dock: DockState, active: Boolean, reduced: Boolean, mod
             if (b.mode != CARD && b.mode != GONE && !hidden) {
                 val note = notes.firstOrNull { it.key == b.keys.firstOrNull() }
                 BubbleFace(host, dock, b, r, note, count = b.keys.size,
+                    onOpen = { if (b.id >= 0 && b.mode != CARD && b.mode != GONE && card == null) { b.mode = REST; b.swell = 0f; openCard(b) } },
                     onGrab = { f -> grab(b, f) }, onDrag = { f -> drag(b, f) },
                     onRelease = { v, cancelled, tap ->
                         if (tap && b.mode == HELD) {
@@ -821,6 +830,7 @@ private fun loadIcon(ctx: Context, pkg: String, size: Int): ImageBitmap? {
 @Composable
 private fun BubbleFace(
     host: WaterHost, dock: DockState, b: Bubble, r: Float, note: BubbleNote?, count: Int,
+    onOpen: () -> Unit,
     onGrab: (Offset) -> Boolean, onDrag: (Offset) -> Unit, onRelease: (velocity: Offset, cancelled: Boolean, tap: Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -835,6 +845,9 @@ private fun BubbleFace(
     val letter = (note?.appLabel?.firstOrNull { it.isLetterOrDigit() } ?: note?.title?.firstOrNull() ?: '•').uppercaseChar().toString()
     val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val glassless = b.id < 0
+    // TalkBack: one button per bubble ("WhatsApp, 2 held messages"); double tap opens its card.
+    val app = note?.appLabel?.takeIf { it.isNotBlank() } ?: note?.title?.takeIf { it.isNotBlank() } ?: "Notification"
+    val spoken = "$app, $count held message" + if (count == 1) "" else "s"
     Box(
         Modifier
             .offset {
@@ -845,6 +858,11 @@ private fun BubbleFace(
                 IntOffset((x - dock.origin.x - r).roundToInt(), (y - dock.origin.y - r).roundToInt())
             }
             .size(faceSize)
+            .clearAndSetSemantics {
+                contentDescription = spoken
+                role = Role.Button
+                onClick(label = "Open") { onOpen(); true }
+            }
             .onGloballyPositioned { coords[0] = it }
             .graphicsLayer {
                 host.tick
@@ -863,7 +881,7 @@ private fun BubbleFace(
                     val start = world(down.position)
                     if (!onGrab(start)) return@awaitEachGesture
                     down.consume()
-                    app.quiet.launcher.feature.gesture.GestureClaim.owner = down.id
+                    GestureClaim.owner = down.id
                     val vt = VelocityTracker()
                     vt.addPosition(down.uptimeMillis, start)
                     var moved = false
@@ -886,7 +904,7 @@ private fun BubbleFace(
                             ch.consume()
                         }
                     } finally {
-                        if (app.quiet.launcher.feature.gesture.GestureClaim.owner == down.id) app.quiet.launcher.feature.gesture.GestureClaim.owner = null
+                        if (GestureClaim.owner == down.id) GestureClaim.owner = null
                         if (!ended) onRelease(Offset.Zero, true, false)
                     }
                 }
@@ -1056,6 +1074,7 @@ private fun BubbleCount(host: WaterHost, dock: DockState, b: Bubble, r: Float, c
         style = QType.secondary(12.sp).copy(color = Q.colors.ink.copy(alpha = 0.88f), shadow = WaterTextShadow),
         maxLines = 1,
         modifier = Modifier
+            .clearAndSetSemantics { }
             .wrapContentSize(align = Alignment.TopStart, unbounded = true)
             .onSizeChanged { w = it.width }
             .graphicsLayer {

@@ -82,10 +82,11 @@ fun FocusSessionStart(onBack: () -> Unit, onStarted: () -> Unit = {}) {
                     listOf(25, 50, 90).forEach { m -> FocusChip("$m min", selected = minutes == m) { minutes = m } }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StepButton(plus = false, label = "Shorter") { minutes = (minutes - 5).coerceAtLeast(5) }
+                    StepButton(plus = false, label = "Shorter", enabled = minutes > 5) { minutes = (minutes - 5).coerceAtLeast(5) }
                     Txt(FocusCopy.duration(minutes * 60_000L), QType.number(28.sp), c.ink, Modifier.weight(1f), TextAlign.Center)
-                    StepButton(plus = true, label = "Longer") { minutes = (minutes + 5).coerceAtMost(240) }
+                    StepButton(plus = true, label = "Longer", enabled = minutes < 240) { minutes = (minutes + 5).coerceAtMost(240) }
                 }
+                Txt("5 minutes to 4 hours", QType.secondary(14.sp), c.muted, Modifier.fillMaxWidth().padding(top = 4.dp), TextAlign.Center)
             }
             SectionTitle("Notifications")
             SwitchRow(

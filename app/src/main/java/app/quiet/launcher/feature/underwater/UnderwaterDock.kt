@@ -19,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -28,6 +27,11 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -492,13 +496,25 @@ internal fun DockRow(state: DockState, view: View, item: DockItem, rowH: Dp) {
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        Row(Modifier.onGloballyPositioned { state.labels[item.key] = it }, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .onGloballyPositioned { state.labels[item.key] = it }
+                .then(
+                    if (item is DockItem.Folder) Modifier.clearAndSetSemantics {
+                        val n = item.apps.size
+                        contentDescription = "${item.folder.name}, folder, $n ${if (n == 1) "app" else "apps"}"
+                        role = Role.Button
+                        onClick(label = "Open folder") { state.openFolder(item); true }
+                    } else Modifier
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             when (item) {
                 is DockItem.App -> BasicText(item.app.label, style = QType.favourite(24.sp).copy(color = c.ink, shadow = NameShadow), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 is DockItem.Folder -> {
                     BasicText(item.folder.name, style = QType.favourite(24.sp).copy(color = c.ink, shadow = NameShadow), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    Spacer(Modifier.width(12.dp))
-                    FolderBeads(item.apps.size)
+                    // The folder mark: a typographic cue in the muted tone (dots here read as notification bubbles).
+                    BasicText(" ›", style = QType.favourite(24.sp).copy(color = c.muted, shadow = NameShadow), maxLines = 1)
                 }
             }
         }
@@ -507,23 +523,6 @@ internal fun DockRow(state: DockState, view: View, item: DockItem, rowH: Dp) {
 
 /** Names written straight on the water: a soft dark halo, never a hard drop shadow or a box. */
 private val NameShadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 1.5f), 14f)
-
-/** A tiny cluster of drops after a folder's name: one per app (up to four). */
-@Composable
-private fun FolderBeads(n: Int) {
-    val ink = Q.colors.ink
-    Canvas(Modifier.size(width = 30.dp, height = 18.dp)) {
-        val r = 3.6.dp.toPx()
-        val pts = listOf(Offset(0.22f, 0.62f), Offset(0.48f, 0.34f), Offset(0.66f, 0.72f), Offset(0.88f, 0.42f))
-        for (i in 0 until n.coerceAtMost(4)) {
-            val p = Offset(size.width * pts[i].x, size.height * pts[i].y)
-            val rr = r * (1f - 0.12f * i)
-            drawCircle(ink.copy(alpha = 0.16f), rr, p)
-            drawCircle(ink.copy(alpha = 0.72f), rr, p, style = Stroke(1.dp.toPx()))
-            drawCircle(Color.White.copy(alpha = 0.55f), rr * 0.28f, p + Offset(-rr * 0.35f, -rr * 0.35f))
-        }
-    }
-}
 
 /** Black over a fully frosted folder card (plus the scrim under it): its words read at well over 4.5:1. */
 private const val FOLDER_TINT = 0.62f

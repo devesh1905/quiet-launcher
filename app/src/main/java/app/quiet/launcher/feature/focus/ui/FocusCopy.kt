@@ -65,21 +65,37 @@ object FocusCopy {
     fun gateQuestion(label: String, askIntention: Boolean): String =
         if (askIntention) "Why are you opening $label?" else "A moment before $label."
 
-    val intentions = listOf("Reply to someone", "Look something up", "Post something", "Pass the time", "Something else")
+    /** The heading once the question is answered (or never asked): nothing left to answer. */
+    fun pauseHeading(label: String): String = "A moment before $label."
+
+    /** Three answers anyone can give, the last one honest about just browsing. */
+    val intentions = listOf("Reply to someone", "Look something up", "Just browsing")
 
     /** A gentle line after the answer, or null. */
     fun intentionEcho(intention: String): String? = when (intention) {
-        "Pass the time" -> "A short walk passes it too."
         "Reply to someone" -> "Reply, then come back here."
         "Look something up" -> "Find it, then close it."
+        "Just browsing" -> "A short visit is plenty."
         else -> null
     }
 
-    fun gateNote(p: GateParams): String? = when {
-        p.coolingDown -> "You closed it a little while ago, so the pause is longer."
-        p.opensBefore >= 2 -> "You have opened it ${p.opensBefore} times today. Each pause gets longer."
-        p.opensBefore == 1 -> "Second time today."
-        else -> null
+    /** "1st", "2nd", "3rd", "4th", "11th", "22nd". */
+    fun ordinal(n: Int): String {
+        val suffix = if (n % 100 in 11..13) "th" else when (n % 10) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }
+        return "$n$suffix"
+    }
+
+    /**
+     * Why the pause is this long, as plain facts: "6th open today. A 20-second pause."
+     * (The length can also come from the late-night floor, so it is not stated as a cause.)
+     */
+    fun gateNote(p: GateParams): String? {
+        val pause = if (p.delaySeconds > 0) " A ${p.delaySeconds}-second pause." else ""
+        return when {
+            p.coolingDown -> "You closed it a little while ago.$pause"
+            p.opensBefore >= 1 -> "${ordinal(p.opensBefore + 1)} open today.$pause"
+            else -> null
+        }
     }
 
     fun budgetLine(budgetLeftMs: Long?): String? =

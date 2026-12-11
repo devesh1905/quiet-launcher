@@ -41,6 +41,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -136,8 +137,9 @@ internal fun FocusChip(text: String, selected: Boolean = false, enabled: Boolean
     val alpha by animateFloatAsState(if (enabled) 1f else 0.35f, tween(300), label = "chipAlpha")
     val bg by animateColorAsState(if (selected) c.ink else Color.Transparent, tween(160), label = "chipBg")
     Box(
-        modifier.heightIn(min = 44.dp).graphicsLayer { this.alpha = alpha }
-            .clip(shape).background(bg).border(1.dp, if (selected) c.ink else c.edge, shape)
+        // 48 dp target; the unselected outline uses the muted ink so it reads over the painting.
+        modifier.heightIn(min = 48.dp).graphicsLayer { this.alpha = alpha }
+            .clip(shape).background(bg).border(1.dp, if (selected) c.ink else c.muted, shape)
             .then(if (enabled) Modifier.pressable(onClick = onClick) else Modifier)
             .padding(horizontal = 18.dp)
             .semantics { role = Role.Button; if (selected) stateDescription = "Selected" },
@@ -494,10 +496,12 @@ internal fun StepperRow(title: String, value: String, onMinus: () -> Unit, onPlu
 }
 
 @Composable
-internal fun StepButton(plus: Boolean, label: String, onClick: () -> Unit) {
-    val color = Q.colors.ink
+internal fun StepButton(plus: Boolean, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    // At a limit the button dims and does nothing, so the end of the range is visible.
+    val color = if (enabled) Q.colors.ink else Q.colors.ink.copy(alpha = 0.3f)
     Box(
-        Modifier.size(44.dp).pressable(onClick = onClick).semantics { contentDescription = label; role = Role.Button },
+        Modifier.size(48.dp).then(if (enabled) Modifier.pressable(onClick = onClick) else Modifier)
+            .semantics { contentDescription = label; role = Role.Button; if (!enabled) disabled() },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(14.dp)) {

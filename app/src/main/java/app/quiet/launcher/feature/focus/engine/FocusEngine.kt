@@ -271,7 +271,7 @@ class FocusEngine(private val clock: FocusClock, initial: EngineState = EngineSt
         if (delayOn && Friction.isLateNight(hour)) delay = max(delay, Friction.LATE_NIGHT_SECONDS)
         if (cooling) delay = max(delay, Friction.COOLDOWN_SECONDS)
         return GateParams(
-            delaySeconds = delay,
+            delaySeconds = delay.coerceAtMost(Friction.MAX_PAUSE_SECONDS),
             askIntention = rule?.intention ?: snap.config.intentionPrompt,
             opensBefore = opens,
             budgetLeftMs = budgetLeft,

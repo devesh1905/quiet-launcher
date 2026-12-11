@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.quiet.launcher.designsystem.Q
@@ -70,6 +72,7 @@ fun FingerprintRing(diameter: Dp, success: Boolean, onHold: () -> Unit, modifier
     Box(
         modifier
             .size(diameter)
+            .semantics { contentDescription = "Fingerprint sensor" }
             .graphicsLayer {
                 val s = (1f - 0.08f * press.value) * (1f + 1.6f * bloom)
                 scaleX = s; scaleY = s

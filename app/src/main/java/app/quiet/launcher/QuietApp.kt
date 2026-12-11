@@ -27,11 +27,27 @@ class QuietApp : Application() {
             app.quiet.launcher.service.LockService.startIfEnabled(this) // stops it if it was running
             return
         }
+        startDeviceWork()
+    }
+
+    private var deviceWork = false
+
+    /**
+     * Background device work (screenshot watcher, volume panel, focus, art, receipt), once per process.
+     * Runs at start when Quiet is the home app, and again from MainActivity whenever it is resumed as
+     * home: a process that started while another launcher was home (after an update, or switching
+     * back) must not stay without it until the next restart, as Ebb's watcher once did.
+     */
+    fun startDeviceWork() {
+        if (deviceWork || !app.quiet.launcher.feature.underwater.engine.Underwater.ownsDevice(this)) return
+        deviceWork = true
         app.quiet.launcher.feature.art.ArtScheduler.schedule(this)
         app.quiet.launcher.service.LockService.startIfEnabled(this)
         app.quiet.launcher.feature.monochrome.MonochromeController.get(this).start()
         app.quiet.launcher.feature.focus.FocusService.sync(this)
         app.quiet.launcher.feature.volume.VolumePanelService.sync(this)
+        // Ebb: watches for new screenshots (once per process), its catch-up job and next alarm.
+        app.quiet.launcher.feature.ebb.Ebb.start(this)
         // Day receipt: off the main thread, a prefs read and at most one inexact alarm per boot.
         container.appScope.launch { app.quiet.launcher.feature.receipt.ReceiptScheduler.ensure(this@QuietApp) }
     }

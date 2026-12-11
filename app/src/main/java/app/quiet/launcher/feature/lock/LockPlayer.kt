@@ -59,6 +59,9 @@ fun LockPlayerScene(ctx: LockContext, np: NowPlaying, repo: NowPlayingRepository
 
     var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val orb = rememberOrbState()
+    // "Drag sideways for next song": the first few times music shows on the lock (counted once per showing).
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val showDragHint = remember { ctx.animate && app.quiet.launcher.feature.gesture.QuietHints.takeLockMusicHint(appCtx) }
     val useOrb = control != PlayerControl.BUTTONS
     var artRect by remember { mutableStateOf<Rect?>(null) }
 
@@ -143,6 +146,16 @@ fun LockPlayerScene(ctx: LockContext, np: NowPlaying, repo: NowPlayingRepository
                 SeekLine(np, repo::seekTo, c.edgeOnField, 13.sp, Modifier.graphicsLayer { alpha = progAlpha })
                 if (useOrb) PlayerOrb(control, np, repo, orb, running = resumed,
                     modifier = if (charge != null) Modifier.onGloballyPositioned { charge.orbCoords = it } else Modifier) else TransportControls(np.isPlaying, repo, c.edgeOnField)
+                // Clear air between the orb and the fingerprint ring (the orb's row already has 26 dp
+                // under the orb; with the ring's own 16 dp this keeps them >= 96 dp apart). The first
+                // few times music shows here, a one-line hint sits in it.
+                Box(Modifier.fillMaxWidth().height(OrbRingGap), contentAlignment = Alignment.TopCenter) {
+                    if (useOrb && showDragHint) BasicText(
+                        "Drag sideways for next song",
+                        style = QType.small(12.sp).copy(color = c.muted),
+                        maxLines = 1,
+                    )
+                }
             }
             Spacer(Modifier.height(ctx.bottomReserve))
         }
@@ -171,5 +184,8 @@ private fun rememberBreath(running: Boolean): MutableFloatState {
     }
     return level
 }
+
+/** Added under the orb's row so the orb clears the fingerprint ring by at least 96 dp. */
+private val OrbRingGap = 56.dp
 
 @Suppress("unused") private val keepMatrix = ColorMatrix()

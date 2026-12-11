@@ -57,73 +57,112 @@ private fun rememberGrayscaleUntil(): Pair<Long, Long> {
 }
 
 @Composable
-private fun DurationChip(minutes: Int, selected: Boolean, onClick: () -> Unit) {
+private fun DurationChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = Q.colors
     val sel by animateFloatAsState(if (selected) 1f else 0f, spring(0.8f, 600f), label = "chip")
     Box(
-        Modifier
+        modifier
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(c.ink.copy(alpha = sel))
-            .border(1.dp, if (selected) c.ink else c.edge, RoundedCornerShape(24.dp))
+            .border(1.dp, if (selected) c.ink else c.muted, RoundedCornerShape(24.dp))
             .pressable(pressedScale = 0.95f, onClick = onClick)
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(
-            "$minutes min",
+            label,
             style = QType.body(16.sp).copy(color = androidx.compose.ui.graphics.lerp(c.ink, c.onInk, sel)),
+            maxLines = 1,
         )
     }
 }
 
+private val PresetMinutes = listOf(25, 50, 90)
+private const val MIN_MINUTES = 5
+private const val MAX_MINUTES = 240
+
+/** "4:55 pm" / "16:55", the same clock words the focus screens use. */
+private fun clockWords(ms: Long, is24: Boolean): String =
+    app.quiet.launcher.feature.focus.ui.FocusCopy.clock(ms, java.time.ZoneId.systemDefault(), is24)
+
 /**
  * The quick actions, shared by the Focus page and the hold-the-clock sheet.
  * [onAfter] runs after an action that should close a sheet.
+ *
+ * One value, one control: the length chips (with "Other" revealing a stepper inline) set the
+ * minutes, and the button only starts. A session needs no chosen apps (calls and Quiet always
+ * stay open), so the apps line below the button is a secondary link to the picker.
  */
 @Composable
 fun QuickActionList(onOpenFocusSetup: () -> Unit, onOpenUsage: () -> Unit, onAfter: () -> Unit = {}) {
     val ctx = LocalContext.current
     val c = Q.colors
     var minutes by remember { mutableIntStateOf(50) }
+    var other by remember { mutableStateOf(false) }
     val (grayUntil, nowMs) = rememberGrayscaleUntil()
-    val grayOn = grayUntil > maxOf(nowMs, System.currentTimeMillis())
-    val distracting = remember { QuickActions.distractingApps(ctx).size }
+    val now = maxOf(nowMs, System.currentTimeMillis())
+    val grayOn = grayUntil > now
+    val hourLater = now + 60 * 60_000L
+    // Follow the focus data as it loads: read once at first composition it was 0 right after a restart.
+    val focusSnap by FocusRuntime.get(ctx).repo.snapshot.collectAsStateWithLifecycle()
+    val distracting = remember(focusSnap) { QuickActions.distractingApps(ctx).size }
+    // Read on every composition (an in-memory prefs read), so a change in the picker shows here.
+    val allowedCount = QuickActions.lastAllowed(ctx).size
     val haptic = rememberHaptics()
     val is24 = android.text.format.DateFormat.is24HourFormat(ctx)
 
     Column {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(25, 50, 90).forEach { m -> DurationChip(m, minutes == m) { minutes = m } }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            app.quiet.launcher.feature.focus.ui.StepButton(plus = false, label = "Shorter") {
-                haptic.play(Feel.Tick)
-                minutes = (minutes - 5).coerceAtLeast(5)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PresetMinutes.forEach { m ->
+                DurationChip("$m min", !other && minutes == m, Modifier.weight(1f)) { other = false; minutes = m }
             }
-            AnimatedContent(
-                targetState = minutes,
-                modifier = Modifier.weight(1f),
-                transitionSpec = {
-                    val up = targetState > initialState
-                    (slideInVertically(spring(0.85f, 500f)) { if (up) it / 2 else -it / 2 } + fadeIn(tween(160))) togetherWith
-                        (slideOutVertically(spring(1f, 600f)) { if (up) -it / 2 else it / 2 } + fadeOut(tween(120)))
-                },
-                contentAlignment = Alignment.Center,
-                label = "minutes",
-            ) { m ->
+            DurationChip("Other", other || minutes !in PresetMinutes, Modifier.weight(1f)) {
+                haptic.play(Feel.Tick)
+                other = !other
+            }
+        }
+        AnimatedVisibility(
+            visible = other,
+            enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 420f), expandFrom = Alignment.Top) + fadeIn(tween(200, delayMillis = 60)),
+            exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 600f), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    app.quiet.launcher.feature.focus.ui.StepButton(plus = false, label = "Shorter", enabled = minutes > MIN_MINUTES) {
+                        haptic.play(Feel.Tick)
+                        minutes = (minutes - 5).coerceAtLeast(MIN_MINUTES)
+                    }
+                    AnimatedContent(
+                        targetState = minutes,
+                        modifier = Modifier.weight(1f),
+                        transitionSpec = {
+                            val up = targetState > initialState
+                            (slideInVertically(spring(0.85f, 500f)) { if (up) it / 2 else -it / 2 } + fadeIn(tween(160))) togetherWith
+                                (slideOutVertically(spring(1f, 600f)) { if (up) -it / 2 else it / 2 } + fadeOut(tween(120)))
+                        },
+                        contentAlignment = Alignment.Center,
+                        label = "minutes",
+                    ) { m ->
+                        BasicText(
+                            app.quiet.launcher.feature.focus.ui.FocusCopy.duration(m * 60_000L),
+                            style = QType.number(26.sp).copy(color = c.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    app.quiet.launcher.feature.focus.ui.StepButton(plus = true, label = "Longer", enabled = minutes < MAX_MINUTES) {
+                        haptic.play(Feel.Tick)
+                        minutes = (minutes + 5).coerceAtMost(MAX_MINUTES)
+                    }
+                }
                 BasicText(
-                    app.quiet.launcher.feature.focus.ui.FocusCopy.duration(m * 60_000L),
-                    style = QType.number(26.sp).copy(color = c.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                    "5 minutes to 4 hours, in steps of 5",
+                    style = QType.secondary(14.sp).copy(color = c.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            app.quiet.launcher.feature.focus.ui.StepButton(plus = true, label = "Longer") {
-                haptic.play(Feel.Tick)
-                minutes = (minutes + 5).coerceAtMost(240)
-            }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(14.dp))
         Box(
             Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp)).background(c.ink)
                 .pressable(pressedScale = 0.97f) {
@@ -131,15 +170,43 @@ fun QuickActionList(onOpenFocusSetup: () -> Unit, onOpenUsage: () -> Unit, onAft
                     QuickActions.startFocus(ctx, minutes); onAfter()
                 },
             contentAlignment = Alignment.Center,
-        ) { BasicText("Focus for $minutes minutes", style = QType.body(17.sp).copy(color = c.onInk)) }
-        Box(Modifier.fillMaxWidth().height(48.dp).pressable { onOpenFocusSetup(); onAfter() }, contentAlignment = Alignment.Center) {
-            BasicText("Choose the apps first", style = QType.secondary(15.sp).copy(color = c.muted))
+        ) {
+            BasicText(
+                "Focus for ${app.quiet.launcher.feature.focus.ui.FocusCopy.duration(minutes * 60_000L)}",
+                style = QType.body(17.sp).copy(color = c.onInk),
+            )
         }
-        Spacer(Modifier.height(8.dp))
+        BasicText(
+            "Until ${clockWords(now + minutes * 60_000L, is24)}",
+            style = QType.secondary(15.sp).copy(color = c.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+        // Secondary: which apps stay open, and a link to change them. Never looks like a disabled button.
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).pressable(pressedScale = 0.99f) { onOpenFocusSetup(); onAfter() },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                when (allowedCount) {
+                    0 -> "Only calls and Quiet stay open"
+                    1 -> "1 app stays open"
+                    else -> "$allowedCount apps stay open"
+                },
+                style = QType.secondary(15.sp).copy(color = c.muted),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            BasicText(
+                if (allowedCount == 0) "Choose apps" else "Change",
+                style = QType.secondary(15.sp).copy(color = c.ink),
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
         var confirmPause by remember { mutableStateOf(false) }
         QuickRow(
             "Pause distracting apps for an hour",
-            if (distracting > 0) "$distracting apps" else "None marked yet",
+            if (distracting > 0) "$distracting apps, until ${clockWords(hourLater, is24)}" else "None marked yet",
         ) {
             if (distracting > 0) {
                 haptic.play(Feel.Tick)
@@ -156,11 +223,11 @@ fun QuickActionList(onOpenFocusSetup: () -> Unit, onOpenUsage: () -> Unit, onAft
         )
         QuickRow(
             if (grayOn) "Turn grayscale off" else "Grayscale for an hour",
-            if (grayOn) "On until ${Format.clock(grayUntil, is24)}" else "Colour back after an hour",
+            "Apps in grey until ${clockWords(if (grayOn) grayUntil else hourLater, is24)}",
         ) {
             QuickActions.setGrayscale(ctx, if (grayOn) 0 else 60); onAfter()
         }
-        QuickRow("Screen time", null) { onOpenUsage(); onAfter() }
+        QuickRow("Screen time", null, lastRow = true) { onOpenUsage(); onAfter() }
     }
 }
 
@@ -190,7 +257,7 @@ private fun PauseConfirm(visible: Boolean, onConfirm: () -> Unit, onCancel: () -
             Modifier.padding(bottom = 12.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp))
                 .border(1.dp, c.edge, RoundedCornerShape(24.dp)).padding(20.dp),
         ) {
-            BasicText("Pause ${names.size} apps until ${Format.clock(back, is24)}?", style = QType.body(17.sp).copy(color = c.ink))
+            BasicText("Pause ${names.size} apps until ${clockWords(back, is24)}?", style = QType.body(17.sp).copy(color = c.ink))
             Spacer(Modifier.height(6.dp))
             val shown = names.take(6).joinToString(", ")
             BasicText(
@@ -214,12 +281,17 @@ private fun PauseConfirm(visible: Boolean, onConfirm: () -> Unit, onCancel: () -
     }
 }
 
+/** A list row with a hairline above; [lastRow] also closes the list with one below. */
 @Composable
-private fun QuickRow(title: String, detail: String?, onClick: () -> Unit) {
+private fun QuickRow(title: String, detail: String?, lastRow: Boolean = false, onClick: () -> Unit) {
     val c = Q.colors
     Row(
         Modifier.fillMaxWidth().heightIn(min = 60.dp).pressable(pressedScale = 0.99f, onClick = onClick)
-            .drawBehind { drawLine(c.line, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
+            .drawBehind {
+                val w = 1.dp.toPx()
+                drawLine(c.line, Offset(0f, 0f), Offset(size.width, 0f), w)
+                if (lastRow) drawLine(c.line, Offset(0f, size.height - w), Offset(size.width, size.height - w), w)
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
@@ -229,6 +301,19 @@ private fun QuickRow(title: String, detail: String?, onClick: () -> Unit) {
         QIconView(QIcon.ChevronRight, c.muted, size = 18.dp, stroke = 1.6f)
     }
 }
+
+/** The one section-heading style on the Focus page: small, plain, muted (as on Screen time). */
+@Composable
+private fun SectionHeading(text: String, modifier: Modifier = Modifier) {
+    BasicText(text, style = QType.small(13.sp).copy(color = Q.colors.muted), modifier = modifier)
+}
+
+/**
+ * How dark the Focus page dims the painting behind it. Settings gets the same job done with its
+ * frosted pane (tint plus blur); a page has no frost, so the plain tint is stronger, enough that
+ * muted text stays at 4.5:1 or better over the brightest part of a painting.
+ */
+private const val FOCUS_SCRIM = 0.86f
 
 /** Hold the clock: the same actions in a sheet. */
 @Composable
@@ -261,15 +346,21 @@ fun FocusPage(onOpenFocusSetup: () -> Unit, onOpenUsage: () -> Unit, onOpenSched
     val over = usage.totalMs - usage.budgetMs
 
     Column(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars).verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize()
+            // Dim the painting so secondary text stays readable (see FOCUS_SCRIM).
+            .background(c.bg.copy(alpha = FOCUS_SCRIM))
+            .windowInsetsPadding(WindowInsets.systemBars).verticalScroll(rememberScrollState())
             .padding(horizontal = 32.dp),
     ) {
         Spacer(Modifier.height(56.dp))
         BasicText("Focus", style = QType.title(44.sp).copy(color = c.ink))
         Spacer(Modifier.height(10.dp))
         BasicText(
-            if (over > 0) "${Format.duration(usage.totalMs)} today, over your ${Format.duration(usage.budgetMs)} by ${Format.duration(over)}."
-            else "${Format.duration(usage.totalMs)} of ${Format.duration(usage.budgetMs)} today.",
+            when {
+                usage.budgetMs <= 0 -> "${Format.duration(usage.totalMs)} today"
+                over > 0 -> "${Format.duration(over)} over your ${Format.duration(usage.budgetMs)} today"
+                else -> "${Format.duration(usage.totalMs)} of your ${Format.duration(usage.budgetMs)} today"
+            },
             style = QType.secondary(16.sp).copy(color = c.muted),
         )
         Spacer(Modifier.height(36.dp))
@@ -278,22 +369,21 @@ fun FocusPage(onOpenFocusSetup: () -> Unit, onOpenUsage: () -> Unit, onOpenSched
         val now = minute.coerceAtLeast(System.currentTimeMillis())
         val active = blocks.values.filter { it.untilMs > now }.sortedBy { it.untilMs }
         if (active.isNotEmpty()) {
-            Spacer(Modifier.height(28.dp))
-            BasicText("Blocked now", style = QType.labelTitle(22.sp).copy(color = c.ink))
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(32.dp))
+            SectionHeading("Blocked now", Modifier.padding(bottom = 6.dp))
             active.forEach { b ->
                 Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                     BasicText(labelOf[b.pkg] ?: b.pkg, style = QType.body(17.sp).copy(color = c.ink), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    BasicText("until ${Format.clock(b.untilMs, is24)}", style = QType.secondary(14.sp).copy(color = c.muted))
+                    BasicText("until ${clockWords(b.untilMs, is24)}", style = QType.secondary(14.sp).copy(color = c.muted))
                 }
             }
         }
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(32.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            BasicText("Schedules", style = QType.labelTitle(22.sp).copy(color = c.ink), modifier = Modifier.weight(1f))
-            Box(Modifier.height(44.dp).pressable(onClick = onOpenSchedules), contentAlignment = Alignment.CenterEnd) {
-                BasicText("Edit", style = QType.secondary(15.sp).copy(color = c.muted))
+            SectionHeading("Schedules", Modifier.weight(1f))
+            Box(Modifier.heightIn(min = 48.dp).pressable(onClick = onOpenSchedules), contentAlignment = Alignment.CenterEnd) {
+                BasicText("Edit", style = QType.secondary(15.sp).copy(color = c.ink))
             }
         }
         if (schedules.isEmpty()) {
