@@ -475,6 +475,18 @@ fun SettingsScreen(
                             QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp),
                         )
                         if (volOn) {
+                            // The slider's size: Meniscus's own (HyperOS's volume panel) or the Control Centre's bar.
+                            var controlSize by remember {
+                                mutableStateOf(app.quiet.launcher.feature.volume.VolumePanelService.prefs(ctx).getBoolean("controlSize", false))
+                            }
+                            SegmentedRow(listOf("Meniscus", "Control Centre"), selected = if (controlSize) 1 else 0) { i ->
+                                controlSize = i == 1
+                                app.quiet.launcher.feature.volume.VolumePanelService.prefs(ctx).edit().putBoolean("controlSize", controlSize).apply()
+                            }
+                            Text(
+                                "Slider size: Meniscus is tall and narrow (60 × 178 dp); Control Centre matches the volume bar in the Control Centre (74 × 163 dp, rounded corners).",
+                                QType.secondary(14.sp), Q.colors.muted, Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp),
+                            )
                             // After a reboot Shizuku is stopped: start it here, or let Shizuku start itself.
                             val shizuku = app.quiet.launcher.feature.volume.VolumePanelService.shizukuIntent(ctx)
                             ValueRow(

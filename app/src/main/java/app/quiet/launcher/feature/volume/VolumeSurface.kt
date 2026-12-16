@@ -91,9 +91,14 @@ internal class VolumeSurface(context: Context, private val host: Host) : View(co
     private val dotsR = 14 * dp
     private val btnR = 23 * dp
     // Same footprint as HyperOS's own panel (measured on the Poco F6): a 60 x 178 dp slider with ⋯ in
-    // its top, then 60 x 40 dp pill buttons, 10 dp apart.
-    private val cTubeW = 60 * dp
-    private val cTubeH = 178 * dp
+    // its top, then 60 x 40 dp pill buttons, 10 dp apart. [controlSize]: the Control Centre's volume
+    // bar instead (also measured): 74 x 163 dp with 24 dp corners, the buttons as wide.
+    var controlSize = false
+        set(v) { if (field != v) { field = v; requestLayout(); layoutParts(); invalidate() } }
+    private val cTubeW: Float get() = if (controlSize) 74 * dp else 60 * dp
+    private val cTubeH: Float get() = if (controlSize) 163 * dp else 178 * dp
+    /** Slider corner radius: a pill, or the Control Centre's rounded rectangle. */
+    private fun tubeCorner(w: Float): Float = if (controlSize) min(24 * dp, w / 2) else w / 2
     private val cBtnH = 40 * dp
     private val cGap = 10 * dp
     private val dots = RectF(); private val bell = RectF(); private val moon = RectF()
@@ -364,7 +369,7 @@ internal class VolumeSurface(context: Context, private val host: Host) : View(co
 
     private fun drawTube(c: Canvas, t: StreamTube, tinted: Boolean) {
         val tint = if (tinted) tintFor(t.stream) else CLEAR
-        renderer.draw(c, t.rect, t.sim, tint, if (expanded || dual) t.emph else 0f)
+        renderer.draw(c, t.rect, t.sim, tint, if (expanded || dual) t.emph else 0f, tubeCorner(t.rect.width()))
         val g = glyphFor(t)
         val s = t.rect.width() * 0.42f
         val gy = t.rect.bottom - t.rect.width() * 0.62f

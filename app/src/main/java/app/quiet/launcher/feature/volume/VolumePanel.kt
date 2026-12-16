@@ -204,6 +204,8 @@ internal class VolumePanel(
         if (stream !in streams) stream = AudioManager.STREAM_MUSIC
         v.setStreams(streams)
         v.showStream(stream)
+        // Settings › Water volume panel › Size: Meniscus's own slider or the Control Centre's
+        v.controlSize = VolumePanelService.prefs(ctx).getBoolean("controlSize", false)
         // in a call with media playing too, the call and media sliders show side by side
         v.dual = inCall() && (fakeCall || runCatching { am.isMusicActive }.getOrDefault(false))
         for (s in streams) runCatching {

@@ -60,6 +60,7 @@ class ShellCommandReceiver : BroadcastReceiver() {
                     "volume" -> android.os.Handler(android.os.Looper.getMainLooper()).post {
                         val v = VolumePanelService
                         if (intent.hasExtra("on")) v.setEnabled(app, intent.getBooleanExtra("on", false))
+                        if (intent.hasExtra("controlSize")) v.prefs(app).edit().putBoolean("controlSize", intent.getBooleanExtra("controlSize", false)).apply()
                         if (intent.getBooleanExtra("test", false)) v.send(app, v.ACTION_TEST)
                         if (intent.getBooleanExtra("expanded", false)) v.send(app, v.ACTION_TEST_EXPANDED)
                         if (intent.getBooleanExtra("reregister", false)) v.send(app, v.ACTION_REREGISTER)

@@ -38,21 +38,22 @@ internal class TubeRenderer(private val dp: Float) {
 
     /**
      * [r] slider bounds; [sim] its water (inner size must already match); [tint] fill tint (1,1,1 = clear);
-     * [emph] 0..1 brighter rim (the stream the keys move).
+     * [emph] 0..1 brighter rim (the stream the keys move); [corner] the corner radius (default: a pill).
      */
-    fun draw(c: Canvas, r: RectF, sim: TubeSim, tint: FloatArray, emph: Float) {
-        val rad = r.width() / 2
+    fun draw(c: Canvas, r: RectF, sim: TubeSim, tint: FloatArray, emph: Float, corner: Float = r.width() / 2) {
+        val rad = corner.coerceIn(0f, r.width() / 2)
         c.drawRoundRect(r, rad, rad, pShadow)
-        if (Build.VERSION.SDK_INT >= 33) drawShader(c, r, sim, tint, emph) else drawFallback(c, r, sim, tint, emph)
+        if (Build.VERSION.SDK_INT >= 33) drawShader(c, r, sim, tint, emph, rad) else drawFallback(c, r, sim, tint, emph, rad)
     }
 
     /** Where the water's surface is (screen y), for drawing the icon dark when the water covers it. */
     fun surfaceY(r: RectF, sim: TubeSim): Float = r.bottom - wall - sim.level[0].coerceAtLeast(0f)
 
     @RequiresApi(33)
-    private fun drawShader(c: Canvas, r: RectF, sim: TubeSim, tint: FloatArray, emph: Float) {
+    private fun drawShader(c: Canvas, r: RectF, sim: TubeSim, tint: FloatArray, emph: Float, rad: Float) {
         val s = shader as RuntimeShader
         s.setFloatUniform("size", r.width(), r.height())
+        s.setFloatUniform("rad", rad)
         s.setFloatUniform("level", sim.level[0].coerceAtLeast(0f))
         s.setFloatUniform("m0", sim.a[0], sim.a[1], sim.a[2], sim.a[3])
         s.setFloatUniform("m1", sim.a[4], sim.a[5], sim.a[6], sim.a[7])
@@ -67,8 +68,7 @@ internal class TubeRenderer(private val dp: Float) {
         c.restore()
     }
 
-    private fun drawFallback(c: Canvas, r: RectF, sim: TubeSim, tint: FloatArray, emph: Float) {
-        val rad = r.width() / 2
+    private fun drawFallback(c: Canvas, r: RectF, sim: TubeSim, tint: FloatArray, emph: Float, rad: Float) {
         c.drawRoundRect(r, rad, rad, fBody)
         if (sim.level[0] > 0.5f) {
             clip.reset(); clip.addRoundRect(r, rad, rad, Path.Direction.CW)
@@ -84,6 +84,7 @@ internal class TubeRenderer(private val dp: Float) {
     companion object {
         private const val AGSL = """
 uniform float2 size;
+uniform float rad;
 uniform float level;
 uniform float4 m0;
 uniform float4 m1;
@@ -107,9 +108,8 @@ half4 over(half4 dst, float3 c, float a) {
 half4 main(float2 p) {
     float W = size.x;
     float H = size.y;
-    float r = W * 0.5;
-    float2 cc = float2(r, clamp(p.y, r, H - r));
-    float d = length(p - cc) - r;                  // signed distance to the pane's edge (<0 inside)
+    float2 q = abs(p - size * 0.5) - (size * 0.5 - rad);
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;   // signed distance to the pane's edge (<0 inside)
     float cover = 1.0 - smoothstep(-1.0, 0.0, d);
     if (cover <= 0.0) { return half4(0.0); }
     float v = p.y / H;
