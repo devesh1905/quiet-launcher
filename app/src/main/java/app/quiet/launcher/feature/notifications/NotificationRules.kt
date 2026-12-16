@@ -39,8 +39,11 @@ object NotificationRules {
     /**
      * Never filtered. Digital Wellbeing's Bedtime and Focus mode notifications are the only way to pause
      * those modes (and the grayscale Bedtime turns on); hiding them as "ongoing" left Bedtime stuck on.
+     * Shizuku's pairing notification is where its wireless-debugging code is typed.
      */
-    val alwaysPassed = setOf("android", "com.android.systemui", "com.google.android.apps.wellbeing")
+    val alwaysPassed = setOf(
+        "android", "com.android.systemui", "com.google.android.apps.wellbeing", "moe.shizuku.privileged.api",
+    )
 
     /** Categories that must always reach the user. */
     val protectedCategories = setOf("call", "alarm", "navigation", "transport", "reminder", "event")

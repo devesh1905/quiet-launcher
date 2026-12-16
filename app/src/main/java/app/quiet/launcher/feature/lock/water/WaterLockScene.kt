@@ -294,7 +294,7 @@ fun WaterLockScene(
                 val hintTop = sensorTop - 66f * dp
                 val hintBottom = sensorTop - 28f * dp
                 // With a song, the gallery ends [MUSIC_CLEAR] over the sensor, so the play drop docked
-                // under the song's label keeps >= 96 dp of air above the fingerprint ring.
+                // on the song's row keeps >= 96 dp of air above the fingerprint ring.
                 val spots = galleryLayout(wPx, clockBottom, sensorTop - (86f + (MUSIC_CLEAR - 86f) * musicT) * dp, aspect, musicT, dp)
                 val spotsNow by rememberUpdatedState(spots)
                 // The water: linear in the battery level, from the bottom of the screen (0%) to half way
@@ -413,7 +413,7 @@ fun WaterLockScene(
                     }
                 }
 
-                // ---- the play drop: docked under the song's label, on a line as wide as the label (it
+                // ---- the play drop: docked on the song's row, on a line left of the song's label (it
                 // never touches the painting, the print or a label); out on the water only when the
                 // waterline is clear below all of them (by the drop's size and 16 dp), along the open
                 // water and around the fingerprint drop. A level or layout change makes it glide across.
@@ -602,7 +602,7 @@ private fun rememberPrintHang(np: NowPlaying?, host: WaterHost, reduced: Boolean
 // ------------------------------------------------------------------------------ the orb and the thread
 
 /**
- * The drop's track (world px): the dock line under the song's label, or the open water ([onWater]),
+ * The drop's track (world px): the dock line on the song's row, or the open water ([onWater]),
  * with a gap around the fingerprint drop when the water stands at its height. Song progress 0..1 maps
  * onto its length (the gap skipped).
  */
@@ -683,7 +683,7 @@ private fun OrbOnLine(np: NowPlaying?, host: WaterHost, driver: WaterLockDriver,
             drawCircle(Ink.copy(alpha = 0.10f), driver.orbR, Offset(ox, oy))
             drawCircle(Ink.copy(alpha = 0.35f), driver.orbR, Offset(ox, oy), style = Stroke(1.dp.toPx()))
         }
-        // The line: straight under the song's label at the dock; on the water a thread just under the
+        // The line: straight, left of the song's label at the dock; on the water a thread just under the
         // surface, broken around the fingerprint drop. The played part is brighter. Cross-faded as the
         // drop glides between them.
         val t = onWaterT()

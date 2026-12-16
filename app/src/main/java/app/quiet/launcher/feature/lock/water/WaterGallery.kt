@@ -91,9 +91,9 @@ internal class GallerySpots(
     val fullY: Float,
     /** The lowest thing on the wall (the clock's reflection keeps clear of it). */
     val contentBottom: Float,
-    /** The bottom of the song's label (the lowest art or label while a song shows; the dock is under it). */
+    /** The bottom of the song's row (the lowest art or label while a song shows; the dock is on it). */
     val songBottom: Float,
-    /** The play drop's dock: a line under the song's label, as wide as the label (world px). */
+    /** The play drop's dock: a line on the song's row, left of the song's label (world px). */
     val dockY: Float,
     val dockL: Float,
     val dockR: Float,
@@ -110,17 +110,28 @@ internal fun galleryLayout(w: Float, top: Float, bottom: Float, aspect: Float, m
     val pf = PRINT_FRAME.value * dp
     val lamp = 30f * dp
     val top0 = top + 14f * dp + lamp
+    val t = music.coerceIn(0f, 1f)
     // The label's reserved band: the gap and three lines (title 20 sp, 12.5 sp, 11 sp) with room to spare.
     val labelH = 12f * dp + 62f * dp
+    // With a song: the cover print under the painting's right side (a third of the painting's width),
+    // then one row with the song's label on the right and the play drop's line on the left. The row
+    // starts under the print and under the painting's label, so it never touches either.
+    val printGap = 14f * dp + 2f * pf + 10f * dp
+    val songH = 52f * dp
+    fun below(iw: Float) = labelH + (max(labelH, printGap + iw * PRINT_SHARE) + songH - labelH) * t
     val wantW = w * (0.73f + 0.05f * ((aspect - 0.8f) / 0.7f).coerceIn(0f, 1f))
-    val printWant = wantW * PRINT_SHARE
-    val musicH = 14f * dp + printWant + 2f * pf + 10f * dp + 52f * dp + DOCK_BAND.value * dp
-    val below = labelH + (max(labelH, musicH) - labelH) * music.coerceIn(0f, 1f)
-    val maxIh = (bottom - top0 - below - 2f * fw).coerceAtLeast(90f * dp)
+    val room = bottom - top0 - 2f * fw
     var iw = wantW
     var ih = iw / aspect
-    if (ih > maxIh) { ih = maxIh; iw = ih * aspect }
-    val spare = max(0f, bottom - top0 - below - (ih + 2f * fw))
+    if (ih + below(iw) > room) {
+        // The painting gives way just enough for what hangs under it at its real size: the print
+        // shrinks with it, so the room is solved for both together.
+        var h = (room - labelH * (1f - t) - t * (printGap + songH)) / (1f + t * aspect * PRINT_SHARE)
+        if (printGap + h * aspect * PRINT_SHARE < labelH) h = room - labelH - t * songH
+        ih = h.coerceAtLeast(90f * dp)
+        iw = ih * aspect
+    }
+    val spare = max(0f, room - ih - below(iw))
     // Upper-middle: most of the spare wall goes below (it reads as more water), a little above.
     val start = top0 + spare * 0.22f
     val left = (w - iw) / 2f
@@ -128,24 +139,24 @@ internal fun galleryLayout(w: Float, top: Float, bottom: Float, aspect: Float, m
     val frame = Rect(art.left - fw, art.top - fw, art.right + fw, art.bottom + fw)
     val side = iw * PRINT_SHARE
     val print = Rect(frame.right - pf - side, frame.bottom + 14f * dp + pf, frame.right - pf, frame.bottom + 14f * dp + pf + side)
-    val labelW = if (music > 0.01f) frame.width - side - 2f * pf - 14f * dp else frame.width
-    val songTop = print.bottom + pf + 10f * dp
+    val labelW = if (t > 0.01f) frame.width - side - 2f * pf - 14f * dp else frame.width
     val labelBottom = frame.bottom + labelH
-    val songBottom = songTop + 52f * dp
+    val songTop = max(print.bottom + pf + 10f * dp, labelBottom)
+    val songBottom = songTop + songH
+    // The drop's line keeps at least 96 dp (or 38% of the frame) on the left; the song's label the rest.
+    val dockW = max(frame.width * 0.38f, 96f * dp)
+    val songW = (frame.width - dockW - 12f * dp).coerceAtLeast(80f * dp)
     return GallerySpots(
         art = art, frame = frame,
         labelLeft = frame.left, labelTop = frame.bottom + 12f * dp, labelW = labelW,
-        print = print, songRight = frame.right, songTop = songTop, songW = frame.width * 0.74f,
+        print = print, songRight = frame.right, songTop = songTop, songW = songW,
         fullY = art.top + art.height * 0.5f,
-        contentBottom = labelBottom + (max(labelBottom, songBottom) - labelBottom) * music.coerceIn(0f, 1f),
+        contentBottom = labelBottom + (max(labelBottom, songBottom) - labelBottom) * t,
         songBottom = songBottom,
-        dockY = songBottom + DOCK_BAND.value * dp * 0.5f,
-        dockL = frame.right - frame.width * 0.74f, dockR = frame.right,
+        dockY = songTop + songH * 0.5f,
+        dockL = frame.left, dockR = frame.right - songW - 12f * dp,
     )
 }
-
-/** The band under the song's label for the play drop's dock (the drop is 52 dp across). */
-internal val DOCK_BAND = 64.dp
 
 /** The cover print is about a third of the painting's width. */
 private const val PRINT_SHARE = 0.33f
